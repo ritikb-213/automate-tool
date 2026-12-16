@@ -1,0 +1,675 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import spawn from 'cross-spawn';
+import { APP_ROOT } from './config.js';
+import { createStore, newId } from './store.js';
+import { createSettings } from './settings.js';
+import { createBrowser, typedUrl } from './browser/capture.js';
+import { findBrowser } from './browser/normalWindow.js';
+import { openInVsCode, vsCodeCandidates } from './editor.js';
+import { createProvider, MODEL, EFFORT } from './ai/provider.js';
+import { SYSTEM, CHAT, TICKET, TICKET_CHAT, wrap, parseJson } from './ai/prompts.js';
+import { parseFigmaUrl } from './figma/figma.js';
+import { createPipeline, touchedPaths } from './workflow/pipeline.js';
+import { extractTasks } from './platforms/extract.js';
+import { PLATFORMS, platformName } from './platforms/platforms.js';
+import { saveForSharing, checkSharedLink, reportMarkdown, projectReport } from './reports.js';
+import { resolveInside, assertProjectRoot, normalizeRel } from './safety/pathGuard.js';
+import { redact, isSecretPath } from './safety/protected.js';
+import { listScripts } from './safety/commands.js';
+import { analyzeProject } from './project/analyzer.js';
+
+/** Opens the operating system's own folder window and returns the chosen folder ('' if cancelled). */
+function pickFolder() {
+  const commands = {
+    win32: ['powershell.exe', ['-NoProfile', '-STA', '-Command', "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose your project folder'; $o = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; if ($d.ShowDialog($o) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.SelectedPath }"]],
+    darwin: ['osascript', ['-e', 'try', '-e', 'POSIX path of (choose folder with prompt "Choose your project folder")', '-e', 'end try']],
+    linux: ['zenity', ['--file-selection', '--directory', '--title=Choose your project folder']],
+  };
+  const [command, args] = commands[process.platform] || commands.linux;
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args);
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('error', () => reject(new Error('The folder window could not be opened on this computer')));
+    child.on('close', () => resolve(out.trim()));
+  });
+}
+
+export function createApp(config, overrides = {}) {
+  fs.mkdirSync(config.dataDir, { recursive: true });
+  const store = createStore(config.dataDir);
+  const settings = createSettings(config.dataDir);
+  // One private browser for the websites being inspected, and one per ticket platform, so sign-ins never mix.
+  const browser = createBrowser(config.dataDir);
+  const signInBrowser = overrides.signInBrowser || findBrowser();
+  const trackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(config.dataDir, { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
+  const spaces = { site: browser, ...trackers };
+  const space = (req) => {
+    const found = spaces[req.body?.space || req.query.space || 'site'];
+    if (!found) throw new Error('Unknown browser screen');
+    return found;
+  };
+  /** A platform's saved address and whether it is signed in. */
+  const platform = (key) => {
+    const known = PLATFORMS.find((p) => p.key === key);
+    if (!known) throw new Error('Unknown platform');
+    const saved = settings.read().platforms[key] || {};
+    return { key, name: known.name, url: saved.url || known.home, connected: !!saved.connected, expired: !!saved.expired };
+  };
+  const savePlatform = (key, changes) => settings.update({ platforms: { ...settings.read().platforms, [key]: { ...settings.read().platforms[key], ...changes } } });
+  /** What a read of a platform page says about its sign-in. */
+  const noteSignIn = (key, needsSignIn) => savePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (platform(key).connected || platform(key).expired) });
+  const platformFor = (url) => PLATFORMS.find((p) => { const home = platform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
+  const provider = overrides.provider || createProvider(config);
+  const chooseFolder = overrides.pickFolder || pickFolder;
+  const openEditor = overrides.openEditor || ((folder) => openInVsCode(folder, { candidates: vsCodeCandidates({ ...process.env, VSCODE_PATH: config.vscodePath || process.env.VSCODE_PATH }) }));
+
+  const claudeState = async () => {
+    const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
+    return { ...status, connected: settings.read().claudeConnected && status.signedIn, provider: provider.name };
+  };
+  const requireClaude = async () => {
+    if (!settings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
+    if (!(await claudeState()).signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
+  };
+  const pipeline = createPipeline({
+    config, store, provider, requireClaude, openEditor, autonomous: () => settings.read().autonomous !== false,
+    // A ticket link is read with its platform's sign-in.
+    browser: {
+      ...browser,
+      readTaskPage: async (url, out, key) => {
+        const used = key || platformFor(url);
+        const page = await (trackers[used] || browser).readTaskPage(url, out);
+        if (used && page.needsSignIn) noteSignIn(used, true);
+        return page;
+      },
+    },
+  });
+  pipeline.recover();
+  pipeline.removeLeftovers();
+
+  const mustGet = (kind, id) => {
+    const record = store.get(kind, id);
+    if (!record) throw new Error(`${kind === 'tasks' ? 'Task' : 'Project'} not found`);
+    return record;
+  };
+  const summary = (full) => {
+    const { log, plan, changes, validation, fileChecks, diagnosisSeen, commandChecks, before, after, commands, history, backups, backup, ticketText, currentShots, steps, ...task } = full;
+    return {
+      ...task, hasChanges: !!changes?.length, files: touchedPaths(full),
+      step: steps?.find((s) => s.state === 'running')?.label || '', progress: steps ? `${steps.filter((s) => ['done', 'warn', 'skipped'].includes(s.state)).length}/${steps.length}` : '',
+      lastMessage: log.at(-1)?.message || '',
+    };
+  };
+  const projectView = ({ profile, ...p }) => ({ ...p, frameworks: profile.frameworks, fileCount: profile.fileCount });
+
+  // Tasks found on the tracker but not imported yet.
+  let found = [];
+  const imported = (key) => store.list('tasks').some((t) => t.externalKey === key);
+  const mark = (items) => items.map((t) => ({ ...t, imported: imported(t.key) }));
+
+  // Several tickets can be started together; the workflow itself decides how many run at once.
+  const background = (id, work) => {
+    const note = (err) => { const task = store.get('tasks', id); if (task) pipeline.log(task, `Not started: ${err.message}`); };
+    try { work().catch(note); } catch (err) { note(err); }
+  };
+
+  /** Reads the task list shown at a platform's saved address. */
+  async function readList(key) {
+    const { name, url } = platform(key);
+    if (!url) throw new Error(`Enter the ${name} address first.`);
+    const page = await trackers[key].readUrl(url);
+    noteSignIn(key, page.needsSignIn);
+    if (page.needsSignIn) throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
+    const items = mark((await extractTasks(page, provider)).map((t) => ({ ...t, platform: key })));
+    found = [...found.filter((t) => t.platform !== key), ...items];
+    return items;
+  }
+  async function checkForNewTasks() {
+    if (!settings.read().autoCheck) return;
+    const connected = PLATFORMS.filter((p) => platform(p.key).connected && platform(p.key).url);
+    if (!connected.length) return;
+    await requireClaude();
+    for (const p of connected) await readList(p.key).catch(() => {});
+  }
+  const timer = setInterval(() => checkForNewTasks().catch(() => {}), 15 * 60_000);
+  timer.unref();
+  // The self-check looks after every ticket now and every five minutes after that.
+  const healer = setInterval(() => { try { pipeline.selfCheck(); } catch { /* the next round tries again */ } }, 5 * 60_000);
+  healer.unref();
+  setTimeout(() => { try { pipeline.selfCheck(); } catch { /* the next round tries again */ } }, 8_000).unref();
+
+  const app = express();
+  // Local only: refuse other host names (DNS rebinding) and requests made by other websites.
+  app.use((req, res, next) => {
+    const host = (req.headers.host || '').replace(/:\d+$/, '');
+    const origin = req.headers.origin;
+    const badOrigin = origin && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
+    if (!['localhost', '127.0.0.1'].includes(host) || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
+      return res.status(403).json({ error: 'Request refused' });
+    }
+    res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+    return next();
+  });
+  app.use(express.json({ limit: '50mb' }));
+
+  const handle = (fn) => async (req, res) => {
+    try {
+      res.json((await fn(req)) ?? { ok: true });
+    } catch (err) {
+      res.status(400).json({ error: redact(err.message) });
+    }
+  };
+  // Long operations run in the background; the page polls the task for progress.
+  const start = (fn) => handle((req) => {
+    const job = fn(req);
+    job.catch(() => {});
+    return Promise.race([job, new Promise((r) => setImmediate(r))]).then(() => ({ ok: true }));
+  });
+  /** Actions that change or send something need an explicit approval flag from the button you pressed. */
+  const approved = (req) => {
+    if (req.body.approved !== true) throw new Error('This action needs your approval');
+  };
+
+  app.get('/api/state', handle(async () => {
+    return {
+      claude: await claudeState(), settings: settings.read(),
+      platforms: PLATFORMS.map((p) => {
+        const saved = platform(p.key);
+        const { signingIn, phase, error } = signIns[p.key];
+        return { ...saved, signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
+      }),
+      model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
+      newTasks: found.filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
+    };
+  }));
+  app.post('/api/settings', handle((req) => {
+    const { autoCheck, autoAnalyze } = req.body;
+    const changes = {};
+    if (autoCheck !== undefined) changes.autoCheck = !!autoCheck;
+    if (autoAnalyze !== undefined) changes.autoAnalyze = !!autoAnalyze;
+    if (req.body.autonomous !== undefined) changes.autonomous = !!req.body.autonomous;
+    settings.update(changes);
+  }));
+
+  // Claude: connects only when you press the button. Sign-in happens on Claude's own page.
+  app.post('/api/claude/connect', handle(async (req) => {
+    const status = await claudeState();
+    if (!status.installed) throw new Error('Claude Code is not installed on this computer. Open Settings for the one-line install command.');
+    if (status.signedIn) {
+      settings.update({ claudeConnected: true });
+      return { connected: true };
+    }
+    await provider.signIn(String(req.body.email || '').trim());
+    return { waiting: true };
+  }));
+  app.post('/api/claude/disconnect', handle(() => { settings.update({ claudeConnected: false }); }));
+  app.post('/api/claude/logout', handle(async (req) => {
+    approved(req);
+    await provider.signOut();
+    settings.update({ claudeConnected: false });
+  }));
+
+  // Platform sign-in: the platform's own login page opens in a normal window, using a browser profile kept for it alone.
+  const signIns = Object.fromEntries(PLATFORMS.map((p) => [p.key, { signingIn: false, phase: '', error: '', window: null }]));
+  const idle = (key) => {
+    if (signIns[key].signingIn) throw new Error(`Close the ${platform(key).name} window first.`);
+  };
+  /** A light look at the platform's page: does it open without asking you to sign in? */
+  async function checkSignIn(key, url) {
+    const page = await trackers[key].readUrl(url, { quick: true });
+    noteSignIn(key, page.needsSignIn);
+    return !page.needsSignIn;
+  }
+  function signIn(key, address, again = false) {
+    const { name } = platform(key);
+    const url = typedUrl(address);
+    const window = new AbortController();
+    Object.assign(signIns[key], { signingIn: true, phase: again ? 'reconnecting' : 'connecting', error: '', window });
+    // A window left open for a quarter of an hour is closed and checked.
+    const timeout = setTimeout(() => window.abort(), 15 * 60_000);
+    timeout.unref();
+    trackers[key].openSignIn(url, window.signal, () => { signIns[key].phase = 'authenticating'; })
+      .then(async () => {
+        signIns[key].phase = 'connecting';
+        if (!(await checkSignIn(key, url))) signIns[key].error = `${name} still asks you to sign in. Open the login page again and finish signing in.`;
+      })
+      .catch((err) => { signIns[key].error = redact(err.message).split('\n')[0]; })
+      .finally(() => { clearTimeout(timeout); Object.assign(signIns[key], { signingIn: false, phase: '', window: null }); });
+  }
+  const addressOf = (req) => {
+    const { key } = req.params;
+    const address = req.body.url || platform(key).url;
+    if (!address) throw new Error(`Enter the ${platform(key).name} address first.`);
+    return typedUrl(address);
+  };
+  app.post('/api/platforms/:key/address', handle((req) => {
+    const { key } = req.params;
+    platform(key);
+    const url = req.body.url ? typedUrl(req.body.url) : '';
+    // A saved sign-in belongs to one website.
+    const moved = url && platform(key).url && new URL(url).host !== new URL(platform(key).url).host;
+    savePlatform(key, { url, ...(moved || !url ? { connected: false, expired: false } : {}) });
+  }));
+  app.post('/api/platforms/:key/signin', handle((req) => {
+    const url = addressOf(req);
+    const { key } = req.params;
+    if (signIns[key].signingIn) return;
+    savePlatform(key, { url });
+    signIn(key, url, platform(key).expired);
+  }));
+  // "I've signed in": closes the window this tool opened and checks at once. Without a window it just checks.
+  app.post('/api/platforms/:key/check', handle(async (req) => {
+    const url = addressOf(req);
+    const { key } = req.params;
+    if (signIns[key].signingIn) { signIns[key].window?.abort(); return; }
+    Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '' });
+    try {
+      if (!(await checkSignIn(key, url))) signIns[key].error = `${platform(key).name} asks you to sign in.`;
+    } catch (err) {
+      signIns[key].error = redact(err.message).split('\n')[0];
+    } finally {
+      Object.assign(signIns[key], { signingIn: false, phase: '' });
+    }
+  }));
+  // Use Another Account: forgets only this platform's saved sign-in, then opens its login page again.
+  app.post('/api/platforms/:key/another', handle(async (req) => {
+    approved(req);
+    const url = addressOf(req);
+    const { key } = req.params;
+    idle(key);
+    Object.assign(signIns[key], { signingIn: true, error: '' });
+    try {
+      await trackers[key].forget();
+      savePlatform(key, { url, connected: false, expired: false });
+      signIn(key, url, true);
+    } catch (err) {
+      signIns[key].signingIn = false;
+      throw err;
+    }
+  }));
+  app.post('/api/platforms/:key/disconnect', handle(async (req) => {
+    approved(req);
+    const { key } = req.params;
+    platform(key);
+    idle(key);
+    await trackers[key].forget();
+    savePlatform(key, { connected: false, expired: false });
+    signIns[key].error = '';
+  }));
+
+  // Projects
+  app.get('/api/projects', handle(() => store.list('projects').map(projectView)));
+  app.post('/api/pick-folder', handle(async () => ({ folder: await chooseFolder() })));
+  const openProject = (project) => openEditor(assertProjectRoot(project.folder, config.dataDir, config.backupDir));
+  app.post('/api/projects', handle(async (req) => {
+    const project = pipeline.addProject(req.body);
+    // A missing VS Code must not stop the folder from being added.
+    const editorError = await openProject(project).then(() => '', (err) => err.message);
+    return { ...projectView(project), editorError };
+  }));
+  app.post('/api/projects/:id/open', handle(async (req) => { await openProject(mustGet('projects', req.params.id)); }));
+  app.post('/api/projects/:id', handle((req) => {
+    const project = mustGet('projects', req.params.id);
+    if (req.body.name !== undefined) project.name = String(req.body.name).trim().slice(0, 100) || project.name;
+    if (req.body.devUrl !== undefined) project.devUrl = req.body.devUrl ? typedUrl(req.body.devUrl) : '';
+    store.save('projects', project);
+    // Tasks that never had a website get the project's one.
+    for (const task of store.list('tasks').filter((t) => t.projectId === project.id && !t.pageUrls.length && project.devUrl)) {
+      store.save('tasks', { ...task, pageUrls: [project.devUrl] });
+    }
+  }));
+  app.get('/api/projects/:id/files', handle((req) => {
+    const project = mustGet('projects', req.params.id);
+    project.profile = analyzeProject(assertProjectRoot(project.folder, config.dataDir, config.backupDir), project.profile);
+    store.save('projects', project);
+    return { files: project.profile.files };
+  }));
+  app.get('/api/projects/:id/file', handle((req) => {
+    const project = mustGet('projects', req.params.id);
+    const file = normalizeRel(String(req.query.path));
+    if (isSecretPath(file) || !project.profile.files.includes(file)) throw new Error('This file is private or not part of the project');
+    const full = resolveInside(project.folder, file);
+    if (fs.statSync(full).size > 400_000) throw new Error('This file is too large to show');
+    return { path: file, text: redact(fs.readFileSync(full, 'utf8')) };
+  }));
+
+  // Tasks
+  app.get('/api/tasks', handle(() => store.list('tasks').map(summary)));
+  app.post('/api/tasks', handle((req) => summary(pipeline.createTask(req.body))));
+  app.get('/api/tasks/:id', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    const project = mustGet('projects', task.projectId);
+    // A ticket that failed before the diagnosis existed gets its cause worked out now.
+    if (['verification_failed', 'ready_for_push'].includes(task.status) && !task.diagnosis?.length && [...(task.validation || []), ...(task.fileChecks || [])].some((c) => c.status === 'fail' || (c.name === 'Dependency' && c.status === 'warn'))) {
+      try { task.diagnosis = pipeline.diagnoseTask(task); pipeline.recordProblems(task); store.save('tasks', task); } catch { /* shown without a diagnosis */ }
+    }
+    return { ...task, project: projectView(project), scripts: listScripts(project.folder) };
+  }));
+  app.post('/api/tasks/analyze-many', handle(async (req) => {
+    await requireClaude();
+    (req.body.ids || []).filter((id) => ['pending', 'failed', 'reverted', 'verified'].includes(mustGet('tasks', id).status)).forEach((id) => background(id, () => pipeline.analyze(id)));
+  }));
+  app.post('/api/tasks/fix-many', handle(async (req) => {
+    approved(req);
+    await requireClaude();
+    const ids = (req.body.ids || []).filter((id) => { const t = mustGet('tasks', id); return ['pending', 'failed', 'reverted', 'verified'].includes(t.status) && (!t.changes?.length || t.restored); });
+    ids.forEach((id) => background(id, () => pipeline.autofix(id)));
+    return { started: ids.length };
+  }));
+  // "Work on More Tickets": each ticket gets its own task and runs on its own; they do not wait for each other.
+  const figmaLink = (value) => {
+    const link = String(value || '').trim();
+    if (!link) return '';
+    const url = typedUrl(link);
+    parseFigmaUrl(url);
+    return url;
+  };
+  app.post('/api/tasks/:id/figma', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    if (['queued', 'analyzing', 'in_progress', 'pushed', 'verifying'].includes(task.status)) throw new Error('Wait until this ticket has finished working');
+    const url = figmaLink(req.body.url);
+    // The old picture of the design must not be used for the new link.
+    fs.rmSync(path.join(pipeline.artifacts(task.id), 'figma'), { recursive: true, force: true });
+    task.unread = (task.unread || []).filter((u) => u.url !== task.figmaUrl);
+    Object.assign(task, { figmaUrl: url, figmaRemoved: !url });
+    store.save('tasks', task);
+    pipeline.log(task, url ? 'Figma link saved' : 'Figma link removed');
+  }));
+  app.post('/api/run', handle(async (req) => {
+    approved(req);
+    await requireClaude();
+    const tickets = (req.body.tickets || []).slice(0, 20);
+    if (!tickets.length) throw new Error('Add at least one ticket');
+    // All of them are checked before any is started.
+    for (const [i, t] of tickets.entries()) {
+      if (!t.projectId) throw new Error(`Ticket ${i + 1}: choose a project folder`);
+      mustGet('projects', t.projectId);
+      if (!t.link && !String(t.text || '').trim()) throw new Error(`Ticket ${i + 1}: add a ticket link or the request`);
+      figmaLink(t.figma);
+    }
+    const ids = tickets.map((t) => {
+      const task = pipeline.createTask({
+        projectId: t.projectId, platform: t.link ? t.platform : '', taskUrl: t.link ? typedUrl(t.link) : '', description: String(t.text || '').trim(),
+        title: String(t.title || '').trim() || (t.link ? t.link : ''), readId: t.readId, attachments: t.attachments, figmaUrl: figmaLink(t.figma),
+      });
+      background(task.id, () => pipeline.autofix(task.id));
+      return task.id;
+    });
+    return { ids };
+  }));
+  app.post('/api/tasks/:id/website', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    task.pageUrls = req.body.url ? [typedUrl(req.body.url)] : [];
+    store.save('tasks', task);
+  }));
+  app.post('/api/tasks/:id/analyze', start((req) => pipeline.analyze(req.params.id, req.body.answers)));
+  app.post('/api/tasks/:id/autofix', start((req) => { approved(req); return pipeline.autofix(req.params.id, req.body.answers); }));
+  app.post('/api/tasks/:id/approve', start((req) => { approved(req); return pipeline.approve(req.params.id, req.body); }));
+  app.post('/api/tasks/:id/reject', handle((req) => { pipeline.reject(req.params.id); }));
+  app.post('/api/tasks/:id/verify', start((req) => { approved(req); return pipeline.verify(req.params.id); }));
+  app.post('/api/tasks/:id/terminal', handle((req) => { const entry = pipeline.proposeCommand(req.params.id, req.body.command, 'you'); store.save('tasks', mustGet('tasks', req.params.id)); return entry; }));
+  app.post('/api/tasks/:id/terminal/:cid/run', handle(async (req) => { approved(req); return pipeline.runTerminal(req.params.id, req.params.cid); }));
+  app.post('/api/tasks/:id/terminal/:cid/cancel', handle((req) => { pipeline.cancelCommand(req.params.id, req.params.cid); }));
+  app.post('/api/selfcheck', handle(() => ({ notes: pipeline.selfCheck() })));
+  app.post('/api/tasks/:id/autorepair', start((req) => { approved(req); return pipeline.autoRepair(req.params.id); }));
+  app.post('/api/tasks/:id/fix', start((req) => { approved(req); return pipeline.fixProblems(req.params.id); }));
+  app.post('/api/tasks/:id/install', handle(async (req) => { approved(req); if (req.body.finding === 'all') await pipeline.installAll(req.params.id); else await pipeline.installDependency(req.params.id, String(req.body.finding || ''), req.body.option); }));
+  app.post('/api/tasks/:id/followup', start((req) => { approved(req); return pipeline.followup(req.params.id, req.body.instruction); }));
+
+  // One chat per ticket, kept with that ticket only.
+  const chatOf = (id) => store.get('chats', id) || { id, createdAt: new Date().toISOString(), messages: [] };
+  const BUSY_NOW = (task) => ['queued', 'analyzing', 'in_progress', 'pushed', 'verifying'].includes(task.status);
+  app.get('/api/tasks/:id/chat', handle((req) => ({ messages: chatOf(mustGet('tasks', req.params.id).id).messages })));
+  app.post('/api/tasks/:id/chat', handle(async (req) => {
+    await requireClaude();
+    const task = mustGet('tasks', req.params.id);
+    const project = mustGet('projects', task.projectId);
+    const text = String(req.body.text || '').trim().slice(0, 4000);
+    if (!text) throw new Error('Type a message');
+    const chat = chatOf(task.id);
+    const record = JSON.stringify({
+      title: task.title, platform: platformName(task.platform), link: task.taskUrl, status: task.status,
+      request: task.description?.slice(0, 5000), analysis: task.analysis, answers: task.answers, openQuestions: task.questions,
+      filesModified: (task.changes || []).map((c) => ({ path: c.path, why: c.reason })), figma: task.figmaUrl, screenshotsNotRead: task.unread,
+      history: (task.history || []).slice(-12), problems: task.issues, diagnosis: (task.diagnosis || []).map((f) => ({ problem: f.title, cause: f.cause, button: f.fix.label, resolved: !!f.resolved })), problemLog: task.problemLog, repairStopped: task.repairStop, checks: (task.validation || []).filter((c) => c.status !== 'pass').slice(0, 20), verification: task.review, error: task.error,
+    });
+    const talk = [...chat.messages.slice(-7), { role: 'user', text }].map((m) => `${m.role === 'user' ? 'Person' : 'You'}: ${m.text.slice(0, 2000)}`).join('\n\n');
+    // The code differences are only sent when the question is about them.
+    const diffs = /change|diff|code|file|why|what did|how/i.test(text) && task.changes?.length ? wrap('changes made', task.changes.map((c) => c.diff).join('\n').slice(0, 12_000)) : '';
+    const files = {};
+    let reply;
+    // Up to four reading rounds. On the last one Claude must answer with what it has: asking for yet more files
+    // used to end in "I could not answer that".
+    const ROUNDS = 4;
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const last = round === ROUNDS - 1;
+      reply = parseJson(await provider.complete({
+        system: SYSTEM,
+        prompt: `${TICKET_CHAT}\n\n${wrap('ticket record', record)}\n\n${diffs}\n\n${wrap('file list', project.profile.files.slice(0, 600).join('\n'))}\n\n${Object.entries(files).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}${last || round > 0 ? '\n\nYou have read the files you asked for. Answer now with what you have. Do not ask for more files: leave needFiles empty.' : ''}\n\nConversation:\n${talk}`,
+      }));
+      const wanted = (reply.needFiles || []).slice(0, 6).filter((f) => !files[f] && project.profile.files.includes(f) && !isSecretPath(f));
+      if (!wanted.length || last) break;
+      for (const f of wanted) files[f] = redact(fs.readFileSync(resolveInside(project.folder, f), 'utf8')).slice(0, 40_000);
+    }
+    const answer = { role: 'claude', text: String(reply.answer || 'I could not answer that.'), change: String(reply.change || '').slice(0, 2000), filesRead: Object.keys(files) };
+    // A command from Claude is only a proposal: it waits in the Terminal tab for the person's approval, every time.
+    if (reply.command) {
+      try {
+        const entry = pipeline.proposeCommand(task.id, String(reply.command).slice(0, 300), 'Claude');
+        store.save('tasks', mustGet('tasks', task.id));
+        answer.proposed = entry.id;
+      } catch (err) { answer.refused = `Claude suggested a command that is not allowed: ${err.message}`; }
+    }
+    // The person's own message is the request: when it asks for work, the tool does the work.
+    // A pasted report (a copied "Modified files" list, progress lines, an error report) is context, not an order to change code.
+    const pasted = /^\s*(Modified files|Progress|Error report|What is wrong|Checking |Updating Ticket)/i.test(text) || (text.length > 400 && (text.match(/\bsrc\/[\w./-]+/g) || []).length >= 2);
+    const asks = !pasted && /\b(fix|install|repair|solve|resolve|do it|do this|apply|go ahead|proceed|make|change|update|add|remove|replace|create|build|redesign|implement|correct|karo|kar do)\b/i.test(text) && !/^\s*(why|what|how|which|where|when|who|is|are|does|can you explain)\b/i.test(text);
+    if (asks && settings.read().autonomous !== false && !BUSY_NOW(task)) {
+      try {
+        if (reply.do === 'repair' && task.changes?.length) { pipeline.kickRepair(task.id); answer.started = 'Started: installing what is missing, fixing the code and checking again. Watch the Progress list.'; }
+        else if (answer.change && task.changes?.length) { pipeline.followupAndVerify(task.id, answer.change).catch(() => {}); answer.started = 'Started: making that change now. Watch the Progress list.'; }
+        else if (task.changes?.length) {
+          // Claude gave no instruction, but the person asked for work: the tool still acts. Open problems are repaired;
+          // otherwise the person's own words, with the points a picture could not confirm, become the instruction.
+          const open = (task.diagnosis || []).some((f) => !f.resolved) || (task.issues || []).length || task.status === 'verification_failed';
+          if (open) pipeline.kickRepair(task.id);
+          else pipeline.followupAndVerify(task.id, [text, ...(task.review?.unconfirmed || []).map((u) => `Check and fix if needed: ${u}`)].join('\n').slice(0, 3000)).catch(() => {});
+          answer.started = open ? 'Started: fixing the open problems and checking again. Watch the Progress list.' : 'Started: checking those points and fixing what is wrong. Watch the Progress list.';
+          if (!reply.answer) answer.text = answer.started;
+        }
+      } catch (err) { answer.started = `Could not start: ${err.message}`; }
+    }
+    // Read again: another message may have been added, or the ticket deleted, while Claude was answering.
+    mustGet('tasks', task.id);
+    const latest = chatOf(task.id);
+    latest.messages = [...latest.messages, { role: 'user', text }, answer].slice(-60);
+    store.save('chats', latest);
+    return { messages: latest.messages };
+  }));
+  app.get('/api/projects/:id/report', handle((req) => {
+    const project = mustGet('projects', req.params.id);
+    return { markdown: projectReport(project, store.list('tasks').filter((t) => t.projectId === project.id)) };
+  }));
+  app.post('/api/tasks/:id/delete', handle((req) => { approved(req); pipeline.remove(req.params.id); }));
+  // Removes a project from the tool with all of its tickets. The project folder itself is never touched.
+  app.post('/api/projects/:id/delete', handle((req) => { approved(req); pipeline.removeProject(mustGet('projects', req.params.id).id); }));
+  app.post('/api/tasks/:id/complete', handle((req) => { approved(req); pipeline.complete(req.params.id); }));
+  app.post('/api/tasks/:id/restore', start((req) => { approved(req); return pipeline.restore(req.params.id, req.body); }));
+  app.post('/api/tasks/:id/command', start((req) => { approved(req); return pipeline.runCommand(req.params.id, req.body.name); }));
+
+  // Lightshot has no upload connection for other programs: the picture is saved for you to drag onto prnt.sc.
+  app.post('/api/tasks/:id/screenshot', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    const known = [...(task.before || []), ...(task.after || [])].flatMap((s) => [s.file, s.section]).filter(Boolean);
+    if (!known.includes(req.body.file)) throw new Error('Choose one of this task’s screenshots');
+    const saved = saveForSharing(resolveInside(pipeline.artifacts(task.id), req.body.file), path.join(config.backupDir, 'Screenshots'), `${task.title} ${task.id.slice(0, 4)}`);
+    // Remembered, so that deleting the ticket removes this copy too.
+    task.savedCopies = [...new Set([...(task.savedCopies || []), saved])];
+    pipeline.log(task, `Screenshot saved for prnt.sc: ${saved}`);
+    return { path: saved };
+  }));
+  app.post('/api/tasks/:id/link', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    const url = checkSharedLink(req.body.url);
+    task.shared = [...(task.shared || []), { url, at: new Date().toISOString() }];
+    pipeline.log(task, `Link added by you: ${url}`);
+  }));
+  app.post('/api/tasks/:id/tracker-updated', handle((req) => {
+    approved(req);
+    const task = mustGet('tasks', req.params.id);
+    task.trackerUpdatedAt = new Date().toISOString();
+    pipeline.log(task, `You confirmed the ${platformName(task.platform) || 'ticket'} task was updated`);
+  }));
+  app.get('/api/tasks/:id/report', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    return { markdown: reportMarkdown(task, mustGet('projects', task.projectId)) };
+  }));
+
+  // A ticket link: the page is opened and read, nothing on it is clicked or typed.
+  const reads = path.join(config.dataDir, 'reads');
+  const clearOldReads = () => {
+    if (!fs.existsSync(reads)) return;
+    for (const name of fs.readdirSync(reads)) {
+      const dir = path.join(reads, name);
+      if (Date.now() - fs.statSync(dir).mtimeMs > 24 * 60 * 60_000) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  app.post('/api/tickets/read', handle(async (req) => {
+    const key = req.body.platform;
+    const { name } = platform(key);
+    await requireClaude();
+    idle(key);
+    const url = typedUrl(req.body.url);
+    clearOldReads();
+    const readId = newId();
+    const dir = path.join(reads, readId);
+    try {
+      const page = await trackers[key].readTaskPage(url, dir);
+      if (page.needsSignIn) {
+        noteSignIn(key, true);
+        throw new Error(`The ticket link asks you to sign in. Log in to ${name} below, then try again.`);
+      }
+      const answer = parseJson(await provider.complete({
+        system: SYSTEM,
+        prompt: `${TICKET}\n\n${wrap('ticket page', page.text.slice(0, 30_000))}`,
+        images: [{ file: page.screenshot, label: 'the ticket page' }, ...page.images.map((file, i) => ({ file, label: `screenshot ${i + 1} on the ticket` }))],
+      }));
+      const request = redact(String(answer.request || '')).trim().slice(0, 12_000);
+      if (!request) throw new Error('No client request was found on this page. Open the link yourself and check it.');
+      // Kept for an hour so that starting the fix does not open the ticket a second time.
+      const screenshots = page.screenshots.map((s) => ({ ...s, file: path.basename(s.file) }));
+      fs.writeFileSync(path.join(dir, 'read.json'), JSON.stringify({ url, at: Date.now(), page: { title: page.title, text: page.text, links: page.links, needsSignIn: false, screenshots, unread: page.unread } }));
+      return {
+        title: String(answer.title || page.title).slice(0, 200), request, readId, unread: page.unread,
+        screenshots: screenshots.map((s) => ({ url: `/reads/${readId}/${s.file}`, source: s.source })),
+      };
+    } catch (err) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw err;
+    }
+  }));
+  app.get('/reads/:id/:file', (req, res) => {
+    const { id, file } = req.params;
+    const full = path.join(reads, id, file);
+    if (!/^[a-f0-9]{16}$/.test(id) || !/^task-image-\d+\.(png|jpg|gif|webp)$/.test(file) || !fs.existsSync(full)) return res.status(404).end();
+    return res.sendFile(full, { dotfiles: 'allow' });
+  });
+
+  // Task lists
+  app.get('/api/platforms/found', handle(() => mark(found)));
+  app.post('/api/platforms/:key/read', handle(async (req) => {
+    await requireClaude();
+    idle(req.params.key);
+    if (req.body.url) savePlatform(req.params.key, { url: typedUrl(req.body.url) });
+    return readList(req.params.key);
+  }));
+  app.post('/api/platforms/import', handle((req) => {
+    approved(req);
+    const { projectId, keys = [], analyze } = req.body;
+    const project = mustGet('projects', projectId);
+    const ids = [];
+    for (const item of found.filter((t) => keys.includes(t.key) && !imported(t.key))) {
+      const task = pipeline.createTask({
+        projectId: project.id, title: item.title, description: item.description || item.title,
+        // A link back to the list itself is not a page of its own, so it is not read again.
+        taskUrl: item.taskUrl && item.taskUrl !== item.sourceUrl ? item.taskUrl : '',
+        pageUrls: item.websiteUrl ? [item.websiteUrl] : [], external: item,
+      });
+      ids.push(task.id);
+    }
+    found = mark(found);
+    if (analyze) ids.forEach((id) => background(id, () => pipeline.analyze(id)));
+    return { imported: ids.length };
+  }));
+
+  // The browser screen inside the app
+  app.get('/api/browser/stream', (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    const screen = spaces[req.query.space || 'site'] || browser;
+    const stop = screen.live.subscribe((data) => res.write(`data: ${JSON.stringify(data)}\n\n`));
+    req.on('close', stop);
+  });
+  app.post('/api/browser/open', handle((req) => space(req).live.open(typedUrl(req.body.url))));
+  app.post('/api/browser/navigate', handle((req) => space(req).live.navigate(req.body.action)));
+  app.post('/api/browser/size', handle((req) => space(req).live.resize(req.body.size)));
+  app.post('/api/browser/input', handle((req) => space(req).live.input(req.body)));
+
+  // Chat: answers only. It has no way to change files or send anything.
+  app.post('/api/chat', handle(async (req) => {
+    await requireClaude();
+    const { projectId, taskId, messages = [], includeScreen } = req.body;
+    const project = projectId ? mustGet('projects', projectId) : null;
+    const task = taskId ? mustGet('tasks', taskId) : null;
+    const context = [
+      project && wrap('project profile', JSON.stringify({ ...project.profile, files: undefined, fingerprint: undefined })),
+      project && wrap('file list', project.profile.files.slice(0, 2000).join('\n')),
+      task && wrap('task', JSON.stringify({ title: task.title, description: task.description, status: task.status, finding: task.finding, headline: task.headline })),
+    ].filter(Boolean);
+    const talk = messages.slice(-12).map((m) => `${m.role === 'user' ? 'Person' : 'You'}: ${String(m.text).slice(0, 4000)}`).join('\n\n');
+    const images = [];
+    let shot;
+    if (includeScreen) {
+      shot = path.join(config.dataDir, 'tmp', `${newId()}.png`);
+      await browser.live.screenshot(shot);
+      images.push({ file: shot, label: 'what is on the browser screen now' });
+    }
+    try {
+      const files = {};
+      let reply;
+      for (let round = 0; round < 4; round += 1) {
+        const last = round === 3;
+        reply = parseJson(await provider.complete({
+          system: SYSTEM, images,
+          prompt: `${CHAT}\n\n${context.join('\n\n')}\n\n${Object.entries(files).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}${round > 0 ? '\n\nYou have read the files you asked for. Answer now with what you have; leave needFiles empty.' : ''}\n\nConversation:\n${talk}`,
+        }));
+        const wanted = (project ? reply.needFiles || [] : []).slice(0, 10).filter((f) => !files[f] && project.profile.files.includes(f) && !isSecretPath(f));
+        if (!wanted.length || last) break;
+        for (const f of wanted) files[f] = redact(fs.readFileSync(resolveInside(project.folder, f), 'utf8')).slice(0, 60_000);
+      }
+      return { answer: String(reply.answer || 'I could not answer that.'), filesRead: Object.keys(files) };
+    } finally {
+      if (shot) fs.rmSync(shot, { force: true });
+    }
+  }));
+
+  app.get('/files/:id/*', (req, res) => {
+    try {
+      if (!store.get('tasks', req.params.id)) throw new Error('missing');
+      const file = resolveInside(pipeline.artifacts(req.params.id), req.params[0]);
+      if (!/\.(png|jpe?g|gif|webp)$/i.test(file)) throw new Error('missing');
+      res.sendFile(file, { dotfiles: 'allow' });
+    } catch {
+      res.status(404).end();
+    }
+  });
+
+  const dist = path.join(APP_ROOT, 'web', 'dist');
+  app.use(express.static(dist));
+  app.get('/', (req, res) => res.status(503).send('Run "npm run build" first.'));
+
+  const close = async () => { clearInterval(timer); clearInterval(healer); await Promise.all(Object.values(spaces).map((b) => b.close())); };
+  return { app, store, pipeline, settings, close, checkForNewTasks };
+}

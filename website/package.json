@@ -1,0 +1,33 @@
+{
+  "name": "taskfixer-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "node --test tests/unit.test.js",
+    "test:e2e": "node tests/e2e.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "@babel/parser": "^7.29.18",
+    "diff": "^9.0.0",
+    "fflate": "^0.8.4",
+    "lucide-react": "^1.89.0",
+    "next": "^16.5.1",
+    "postcss": "^8.5.34",
+    "postcss-scss": "^4.0.9",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "sass": "^1.109.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.2"
+  }
+}

@@ -1,0 +1,23 @@
+$color-bg: #f4f6fa;
+$color-surface: #ffffff;
+$color-text: #111827;
+$color-muted: #6b7280;
+$color-border: #e5e7eb;
+$color-primary: #625bf6;
+$color-success: #15803d;
+$color-warning: #b45309;
+$color-danger: #dc2626;
+$space: 8px;
+$radius: 12px;
+$breakpoint-tablet: 900px;
+
+@mixin tablet-down {
+  @media (max-width: $breakpoint-tablet) {
+    @content;
+  }
+}
+
+@mixin tone($color) {
+  color: $color;
+  background: rgba($color, 0.1);
+}

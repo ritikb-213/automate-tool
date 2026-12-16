@@ -1,0 +1,373 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import pixelmatch from 'pixelmatch';
+import { PNG } from 'pngjs';
+import { redact } from '../safety/protected.js';
+import { KEEP_SESSION, openNormalWindow } from './normalWindow.js';
+import { collectScreenshots } from './screenshots.js';
+
+export const VIEWPORTS = [
+  { name: 'desktop', width: 1440, height: 900 },
+  { name: 'tablet', width: 768, height: 1024 },
+  { name: 'mobile', width: 390, height: 844 },
+];
+const LIVE = { desktop: { width: 1280, height: 800 }, tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 780 } };
+
+export function assertWebUrl(url) {
+  const parsed = new URL(url);
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(`Only http/https links are opened: ${url}`);
+  return parsed.href;
+}
+
+/** "example.com" typed in an address box means https://example.com; local addresses use http. */
+export function typedUrl(value) {
+  const text = String(value || '').trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return assertWebUrl(text);
+  const local = /^(localhost|127\.|10\.|192\.168\.|[^/]*\.(local|test|localhost)([:/]|$))/i.test(text);
+  return assertWebUrl(`${local ? 'http' : 'https'}://${text}`);
+}
+
+/**
+ * One private browser profile, shared by the screen shown inside the app and by the automatic
+ * screenshots, so a site you sign in to inside the app stays signed in for inspection.
+ */
+export function createBrowser(dataDir, { profileName = 'browser-profile', headless = true, executablePath = process.env.TASKFIXER_CHROMIUM, signIn } = {}) {
+  const profile = path.join(dataDir, profileName);
+  let opening = null;
+  // A profile you sign in to in a normal window is read back with the same browser program, which
+  // needs these settings to open the sign-in saved there.
+  const launch = () => chromium.launchPersistentContext(profile, {
+    headless, acceptDownloads: false, viewport: LIVE.desktop,
+    ...(signIn?.channel ? { channel: signIn.channel } : { executablePath: signIn?.executablePath || executablePath }),
+    ...(signIn ? { args: [KEEP_SESSION], ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'] } : {}),
+  });
+  const getContext = () => {
+    opening ??= launch().then((context) => {
+      context.on('close', () => { opening = null; live.reset(); });
+      return context;
+    }).catch((err) => { opening = null; throw err; });
+    return opening;
+  };
+  // Several tickets can read pages at the same time. Signing in and signing out need the profile to
+  // themselves, so they wait for those reads, and new reads wait for them.
+  let gate = Promise.resolve();
+  const reading = new Set();
+  const shared = async (fn) => {
+    let turn;
+    do { turn = gate; await turn; } while (turn !== gate);
+    const job = fn();
+    const tracked = job.catch(() => {});
+    reading.add(tracked);
+    tracked.then(() => reading.delete(tracked));
+    return job;
+  };
+  const exclusive = (fn) => {
+    const job = gate.then(async () => { await Promise.all(reading); return fn(); });
+    gate = job.catch(() => {});
+    return job;
+  };
+  const withPages = (fn) => shared(async () => {
+    const context = await getContext();
+    const pages = [];
+    try {
+      return await fn(context, async () => { const page = await context.newPage(); pages.push(page); return page; });
+    } finally {
+      await Promise.all(pages.map((p) => p.close().catch(() => {})));
+    }
+  });
+
+  async function goto(page, url, { quick = false } = {}) {
+    // A sign-in check only needs to know which page opens, so it does not scroll or wait for animations.
+    if (quick) {
+      const first = await page.goto(assertWebUrl(url), { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => {});
+      return first;
+    }
+    const response = await page.goto(assertWebUrl(url), { waitUntil: 'load', timeout: 45_000 });
+    await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
+    // Scroll through once so lazy images load and scroll-triggered animations play. The jumps are
+    // instant because sites with smooth scrolling would otherwise never get past the first screen.
+    await page.evaluate(async () => {
+      const jump = (top) => window.scrollTo({ top, behavior: 'instant' });
+      const step = Math.round(window.innerHeight / 2);
+      for (let y = 0; y < Math.min(document.documentElement.scrollHeight, 30000); y += step) {
+        jump(y);
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      jump(0);
+    });
+    // Time for counters and fades started by the scroll to finish.
+    await page.waitForTimeout(2000);
+    return response;
+  }
+
+  const readPage = async (page) => {
+    const info = await page.evaluate(() => ({
+      title: document.title,
+      text: document.body?.innerText || '',
+      // Some login pages ask for an email first, so the address is checked as well as the password box.
+      needsSignIn: !!document.querySelector('input[type=password]') || /\/(log-?in|sign-?in|sso)(\/|\.|$)/i.test(location.pathname) || location.hostname === 'accounts.google.com',
+      links: [...document.querySelectorAll('a[href]')].map((a) => ({ href: a.href, text: a.innerText.trim().slice(0, 120) })),
+    }));
+    return { ...info, url: page.url(), text: redact(info.text).slice(0, 60_000), links: info.links.filter((l) => /^https?:/.test(l.href)).slice(0, 300) };
+  };
+
+  const live = createLiveView(getContext, readPage);
+
+  return {
+    live,
+
+    /** Reads a page in a background tab. Nothing is clicked or typed. */
+    readUrl(url, options) {
+      return withPages(async (context, newPage) => {
+        const page = await newPage();
+        await goto(page, url, options);
+        return readPage(page);
+      });
+    },
+
+    readTaskPage(url, outDir) {
+      return withPages(async (context, newPage) => {
+        fs.mkdirSync(outDir, { recursive: true });
+        const page = await newPage();
+        const response = await goto(page, url);
+        const info = await readPage(page);
+        if (response && response.status() >= 400) throw new Error(`The task page returned HTTP ${response.status()}`);
+        // The page is photographed first: reading the screenshots must not change what it shows.
+        const screenshot = path.join(outDir, 'task-page.png');
+        await page.screenshot({ path: screenshot, fullPage: true, mask: [page.locator('input[type=password]')] });
+        const { screenshots, unread } = info.needsSignIn ? { screenshots: [], unread: [] } : await collectScreenshots(context, page, url, outDir, newPage);
+        return { ...info, links: info.links.slice(0, 100), images: screenshots.map((s) => s.file), screenshots, unread, screenshot };
+      });
+    },
+
+    capture(urls, outDir, label, selector) {
+      return withPages(async (context, newPage) => {
+        fs.mkdirSync(outDir, { recursive: true });
+        // The three screen sizes are photographed side by side, which takes a third of the time.
+        const one = async (index, url, viewport) => {
+          const page = await newPage();
+          const consoleErrors = [];
+          page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(redact(m.text()).slice(0, 500)); });
+          page.on('pageerror', (e) => consoleErrors.push(redact(e.message).slice(0, 500)));
+          const shot = { url, viewport: viewport.name, file: null, section: null, consoleErrors, overlay: '', culprits: [], overlaps: [], clipped: [], overflow: false, brokenImages: [], error: null };
+          try {
+            await page.setViewportSize(viewport);
+            const response = await goto(page, url);
+            if (response && response.status() >= 400) shot.error = `HTTP ${response.status()}`;
+            // A dev server shows build errors on top of the page. Its text says what is really wrong.
+            if (consoleErrors.length || shot.error) await page.waitForSelector('vite-error-overlay, #webpack-dev-server-client-overlay', { state: 'attached', timeout: 1200 }).catch(() => {});
+            shot.overlay = redact(await page.evaluate(() => {
+              const words = (nodes) => [...nodes].filter((n) => !['STYLE', 'SCRIPT'].includes(n.tagName)).map((n) => n.textContent || '').join(' ').replace(/\s+/g, ' ').trim();
+              const vite = document.querySelector('vite-error-overlay')?.shadowRoot;
+              if (vite) return words(vite.querySelector('.window') ? [vite.querySelector('.window')] : vite.children).slice(0, 1500);
+              const wds = document.querySelector('#webpack-dev-server-client-overlay');
+              try { if (wds?.contentDocument?.body) return words([wds.contentDocument.body]).slice(0, 1500); } catch { /* another site */ }
+              const next = document.querySelector('nextjs-portal')?.shadowRoot;
+              return next ? words(next.children).slice(0, 1500) : '';
+            }).catch(() => ''));
+            shot.overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+            // What exactly breaks the layout: the elements that stick out, text that overlaps, text that is cut off.
+            Object.assign(shot, await page.evaluate(() => {
+              const name = (el) => {
+                const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((c) => `.${c}`).join('') : '';
+                return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${cls}`;
+              };
+              const width = window.innerWidth;
+              const all = [...document.body.querySelectorAll('*')].slice(0, 1500).filter((el) => {
+                const s = getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden' && el.getClientRects().length;
+              });
+              const culprits = [];
+              if (document.documentElement.scrollWidth > width + 1) {
+                for (const el of all) {
+                  const r = el.getBoundingClientRect();
+                  if (r.width && (r.right > width + 1 || r.left < -1) && !el.closest('[style*="overflow"], .slick-list, .swiper')) {
+                    const parentOut = el.parentElement && el.parentElement.getBoundingClientRect().right > width + 1;
+                    if (!parentOut) culprits.push(`${name(el)} (${Math.round(r.left)}px to ${Math.round(r.right)}px on a ${width}px screen)`);
+                  }
+                  if (culprits.length >= 5) break;
+                }
+              }
+              const leaves = all.filter((el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && !['SCRIPT', 'STYLE', 'OPTION'].includes(el.tagName)).slice(0, 250);
+              const overlaps = [];
+              for (let i = 0; i < leaves.length && overlaps.length < 3; i += 1) {
+                const a = leaves[i].getBoundingClientRect();
+                for (let j = i + 1; j < leaves.length && overlaps.length < 3; j += 1) {
+                  if (leaves[i].contains(leaves[j]) || leaves[j].contains(leaves[i])) continue;
+                  const b = leaves[j].getBoundingClientRect();
+                  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                  if (w > 8 && h > 8 && (w * h) / Math.min(a.width * a.height, b.width * b.height) > 0.3) overlaps.push(`${name(leaves[i])} over ${name(leaves[j])}`);
+                }
+              }
+              const clipped = leaves.filter((el) => {
+                const s = getComputedStyle(el);
+                return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0;
+              }).slice(0, 3).map(name);
+              return { culprits, overlaps, clipped };
+            }).catch(() => ({ culprits: [], overlaps: [], clipped: [] })));
+            shot.brokenImages = await page.evaluate(() => [...document.images].filter((i) => i.getAttribute('src') && i.complete && !i.naturalWidth).map((i) => i.src.slice(0, 200)).slice(0, 10));
+            shot.file = path.join(outDir, `${label}-${index + 1}-${viewport.name}.png`);
+            const options = { mask: [page.locator('input[type=password]')], animations: 'disabled' };
+            await page.screenshot({ ...options, path: shot.file, fullPage: true });
+            if (selector) {
+              // The affected block on its own. A selector that matches nothing is simply skipped.
+              const section = path.join(outDir, `${label}-${index + 1}-${viewport.name}-section.png`);
+              await page.locator(selector).first().screenshot({ ...options, path: section, timeout: 3000 })
+                .then(() => { shot.section = section; }).catch(() => {});
+            }
+          } catch (err) {
+            shot.error = err.message.split('\n')[0];
+            shot.file = null;
+          }
+          await page.close();
+          return shot;
+        };
+        const shots = [];
+        for (const [index, url] of urls.entries()) {
+          shots.push(...await Promise.all(VIEWPORTS.map((viewport) => one(index, url, viewport))));
+        }
+        return shots;
+      });
+    },
+
+    /** Opens the website's real sign-in page in a normal window; resolves when you close it. */
+    openSignIn(url, signal, onOpen) {
+      const target = assertWebUrl(url);
+      return exclusive(async () => {
+        if (!signIn) throw new Error('Install Google Chrome or Microsoft Edge, then try again.');
+        // Only one program can use a profile at a time.
+        if (opening) await (await opening).close();
+        fs.mkdirSync(profile, { recursive: true });
+        onOpen?.();
+        await (signIn.open || openNormalWindow)({ executablePath: signIn.executablePath, dir: profile, url: target, signal });
+      });
+    },
+
+    /** Signs this browser out of every site by deleting its stored profile. */
+    forget() {
+      return exclusive(async () => {
+        if (opening) await (await opening).close().catch(() => {});
+        fs.rmSync(profile, { recursive: true, force: true });
+      });
+    },
+
+    async close() {
+      if (opening) await (await opening).close().catch(() => {});
+    },
+  };
+}
+
+/** The browser screen shown inside the app: pictures go to the page, your clicks and keys come back. */
+function createLiveView(getContext, readPage) {
+  const listeners = new Set();
+  let page = null;
+  let cast = null;
+  let frame = null;
+  let size = 'desktop';
+
+  const send = (data) => listeners.forEach((fn) => fn(data));
+  const info = async () => ({ open: !!page, url: page?.url() || '', title: page ? await page.title().catch(() => '') : '', size, ...LIVE[size] });
+  const announce = async () => send({ type: 'info', ...(await info()) });
+
+  async function stream(target) {
+    await cast?.detach().catch(() => {});
+    cast = await target.context().newCDPSession(target);
+    const session = cast;
+    session.on('Page.screencastFrame', ({ data, sessionId }) => {
+      frame = data;
+      send({ type: 'frame', data });
+      session.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
+    });
+    await session.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: LIVE[size].width, maxHeight: LIVE[size].height });
+    frame = (await target.screenshot({ type: 'jpeg', quality: 70 })).toString('base64');
+    send({ type: 'frame', data: frame });
+  }
+
+  async function attach(target) {
+    page = target;
+    target.on('dialog', (d) => d.dismiss().catch(() => {}));
+    target.on('framenavigated', (f) => { if (f === target.mainFrame() && page === target) announce(); });
+    target.on('load', () => { if (page === target) announce(); });
+    // Sign-in popups appear on the same screen, then the screen returns to the page that opened them.
+    target.on('popup', async (popup) => {
+      popup.on('close', () => { page = target; stream(target).then(announce).catch(() => {}); });
+      await attach(popup);
+    });
+    await target.setViewportSize(LIVE[size]);
+    await stream(target);
+    await announce();
+  }
+
+  const current = () => {
+    if (!page) throw new Error('Open a website first');
+    return page;
+  };
+
+  return {
+    info,
+    reset() { page = null; cast = null; frame = null; send({ type: 'info', open: false, url: '', title: '', size, ...LIVE[size] }); },
+    subscribe(fn) {
+      listeners.add(fn);
+      info().then((i) => { fn({ type: 'info', ...i }); if (frame) fn({ type: 'frame', data: frame }); });
+      return () => listeners.delete(fn);
+    },
+    async open(url) {
+      const target = assertWebUrl(url);
+      if (!page) await attach(await (await getContext()).newPage());
+      await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+      return info();
+    },
+    async navigate(action) {
+      const run = { back: () => current().goBack(), forward: () => current().goForward(), reload: () => current().reload() }[action];
+      if (!run) throw new Error('Unknown navigation');
+      await run();
+      return info();
+    },
+    async resize(name) {
+      if (!LIVE[name]) throw new Error('Unknown screen size');
+      size = name;
+      if (page) {
+        await page.setViewportSize(LIVE[size]);
+        await stream(page);
+      }
+      await announce();
+    },
+    /** Only ever driven by your mouse and keyboard. Claude has no way to call this. */
+    async input({ type, x, y, dx, dy, key, text }) {
+      const target = current();
+      if (type === 'click') await target.mouse.click(Number(x), Number(y));
+      else if (type === 'scroll') {
+        await target.mouse.move(Number(x) || 1, Number(y) || 1);
+        await target.mouse.wheel(Number(dx) || 0, Number(dy) || 0);
+      } else if (type === 'key') await target.keyboard.press(String(key));
+      else if (type === 'text') await target.keyboard.insertText(String(text));
+      else throw new Error('Unknown input');
+    },
+    read: () => readPage(current()),
+    async screenshot(file) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      await current().screenshot({ path: file, mask: [current().locator('input[type=password]')] });
+      return file;
+    },
+  };
+}
+
+/** Percentage of pixels that differ; also writes a highlighted diff image. */
+export function compareImages(beforeFile, afterFile, diffFile) {
+  const a = PNG.sync.read(fs.readFileSync(beforeFile));
+  const b = PNG.sync.read(fs.readFileSync(afterFile));
+  const width = Math.max(a.width, b.width);
+  const height = Math.max(a.height, b.height);
+  const pad = (img) => {
+    const out = new PNG({ width, height });
+    PNG.bitblt(img, out, 0, 0, img.width, img.height, 0, 0);
+    return out;
+  };
+  const diff = new PNG({ width, height });
+  const changed = pixelmatch(pad(a).data, pad(b).data, diff.data, width, height, { threshold: 0.1 });
+  fs.writeFileSync(diffFile, PNG.sync.write(diff));
+  return Math.round((changed / (width * height)) * 10000) / 100;
+}
