@@ -99,12 +99,25 @@ Sign-in is done by the official Claude Code program. TaskFixer never receives yo
 
 ## Limits
 
-- It cannot run on Vercel or another web host: it needs your folders, a browser and your Claude sign-in. The `website` folder is a separate, simpler version that can be hosted and uses an API key.
+- The desktop app cannot run on Vercel or another web host: it needs your folders, a browser and your Claude sign-in. The `website` folder is a separate, simpler Next.js app that can be hosted.
 - It does not start your local development site and does not publish changes to a live site.
 - Interactive flows are not tested for you.
 - Screenshots inside collapsed ("show more") comments are not seen until the ticket shows them.
 - Verification reads pictures, the code and your scripts; it does not click through your site.
 - Script and path checks reduce risk; they are not a sandbox. Only add projects you trust.
+
+## Deploy the hosted web app to Vercel
+
+The repository root is the desktop app. Its `npm run build` writes static assets to `web/dist`; those assets alone are not a working Vercel deployment because the desktop app also needs its local Express server. Do not set Vercel's output directory to `web/dist`.
+
+To deploy the separate hosted app:
+
+1. In Vercel, open the project **Settings > Build and Deployment** and set **Root Directory** to `website`.
+2. Select the **Next.js** framework preset. Leave the build command, install command and output directory at their Next.js defaults (`npm run build`; Vercel manages `.next`).
+3. Add `SESSION_SECRET` in **Settings > Environment Variables** for each environment you deploy. Use a securely generated random value of at least 32 bytes. The hosted app encrypts each visitor's Claude API-key session with this secret.
+4. Redeploy. Visitors provide their own Anthropic API key in the hosted app; do not add `ANTHROPIC_API_KEY` to Vercel.
+
+The `website/vercel.json` file identifies this subproject as Next.js. The Vercel project's **Root Directory** must still be set to `website`; a `vercel.json` file cannot change that project setting.
 
 ## Where data lives
 
