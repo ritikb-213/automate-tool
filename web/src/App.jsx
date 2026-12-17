@@ -38,7 +38,7 @@ export default function App() {
       .catch(() => setAuth({ checked: true, authRequired: false, user: null }));
   }, []);
 
-  if (!auth.checked) return null;
+  if (!auth.checked) return <div className="muted" style={{ padding: 48, textAlign: 'center' }}>Loading TaskFixer...</div>;
   if (auth.authRequired && !auth.user) {
     if (!showAuth) return <Landing onSignIn={() => setShowAuth(true)} />;
     return <Auth onDone={(user) => setAuth({ checked: true, authRequired: true, user })} />;
