@@ -6,7 +6,8 @@ const config = loadConfig();
 const { app } = createApp(config);
 const url = `http://127.0.0.1:${config.port}`;
 
-app.listen(config.port, '127.0.0.1', () => {
+const host = process.env.HOST || '127.0.0.1';
+app.listen(config.port, host, () => {
   console.log(`TaskFixer is running at ${url}`);
   console.log(`Backups: ${config.backupDir}`);
   console.log(`History: ${config.dataDir}`);

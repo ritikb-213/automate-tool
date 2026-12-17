@@ -12,6 +12,7 @@ COPY . .
 RUN npm run build
 
 ENV NODE_ENV=production
+ENV HOST=0.0.0.0
 ENV PORT=4317
 
 EXPOSE 4317
