@@ -3,14 +3,14 @@ import { CheckCircle2, FolderPlus, MessageSquare, PlugZap, RotateCcw } from 'luc
 
 export default function Welcome({ connected, loading, recent, onAdd, onReopen, onConnect }) {
   const steps = [
-    [FolderPlus, 'Add your folder', 'Pick the project on your computer. It stays on your computer.', false],
+    [FolderPlus, 'Choose a project folder', 'Grant browser access. Your files stay on your device.', false],
     [PlugZap, 'Connect Claude', 'Optional until you want to chat.', connected],
     [MessageSquare, 'Ask and approve', 'Claude explains problems and suggests fixes. You decide.', false],
   ];
   return (
     <main className="welcome">
       <h1 className="welcome__title">Fix your code by just asking</h1>
-      <p className="welcome__lead">Open a project, chat with Claude, and approve every change before it is made.</p>
+      <p className="welcome__lead">Use TaskFixer in this browser—no download, local app, or server startup. Choose a project folder, connect Claude, and approve each change.</p>
       <div className="welcome__actions">
         <button type="button" className="button button--primary button--large" onClick={onAdd} disabled={!!loading}>
           <FolderPlus size={18} /> {loading || 'Add Folder'}
