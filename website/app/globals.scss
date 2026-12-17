@@ -55,17 +55,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
   &__label { color: $ok; font-weight: 600; @include narrow { display: none; } }
 }
 
-.welcome {
-  max-width: 820px; margin: 0 auto; padding: 56px 20px; text-align: center; overflow: auto;
-  &__title { font-size: 34px; }
-  &__lead { color: $muted; font-size: 17px; }
-  &__actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 28px 0 40px; }
-  &__steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; list-style: none; padding: 0; text-align: left; @include narrow { grid-template-columns: 1fr; } }
-  &__step { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; background: $surface; border: 1px solid $line; border-radius: $radius; padding: 18px; }
-  &__icon { color: $primary; }
-  &__text { color: $muted; }
-}
-
 .workspace {
   flex: 1; display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 0; position: relative;
   @include narrow { grid-template-columns: minmax(0, 1fr); }
@@ -79,6 +68,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
   &__project { display: flex; align-items: center; gap: 8px; font-weight: 700; padding: 12px 14px 4px; overflow-wrap: anywhere; }
   &__main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   &__panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  &__empty-files { padding: 8px 14px; color: $muted; font-size: 13px; }
+  &__empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center;
+    p { max-width: 420px; margin: 0 0 6px; color: $muted; } }
 }
 
 .tree {
@@ -141,8 +133,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
   &__messages { flex: 1; overflow: auto; padding: 16px; }
   &__empty { text-align: center; padding-top: 6vh; }
   &__suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 260px)); justify-content: center; gap: 10px; margin-top: 18px; @include narrow { grid-template-columns: 1fr; } }
+  &__empty-note { color: $muted; margin: 0; }
   &__suggestion { display: flex; gap: 10px; align-items: center; padding: 14px; background: $surface; border: 1px solid $line; border-radius: $radius; cursor: pointer; text-align: left; font-weight: 600;
     svg { color: $primary; flex: none; } &:hover { border-color: $primary; } }
+  &__suggestion:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .message {
   margin-bottom: 14px; overflow-wrap: anywhere;

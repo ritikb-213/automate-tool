@@ -39,8 +39,8 @@ const Markdown = ({ text }) => (
   </ReactMarkdown>
 );
 
-export default function Chat({ project, info, connected, draft, setDraft, onConnect, onExpired, onFilesChanged }) {
-  const [chat, setChat] = useState(() => newChat(project.name));
+export default function Chat({ project, info, connected, draft, setDraft, onConnect, onChooseFolder, onExpired, onFilesChanged }) {
+  const [chat, setChat] = useState(() => newChat(project?.name || ''));
   const [past, setPast] = useState([]);
   const [model, setModel] = useState(DEFAULT_MODEL);
   const [images, setImages] = useState([]);
@@ -51,11 +51,13 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
   const bottom = useRef(null);
   const input = useRef(null);
 
-  const loadPast = () => db.all('chats').then((all) => {
-    const mine = all.filter((c) => c.project === project.name).sort((a, b) => b.updatedAt - a.updatedAt);
-    setPast(mine);
-    return mine;
-  }).catch(() => []);
+  const loadPast = () => project
+    ? db.all('chats').then((all) => {
+      const mine = all.filter((c) => c.project === project.name).sort((a, b) => b.updatedAt - a.updatedAt);
+      setPast(mine);
+      return mine;
+    }).catch(() => [])
+    : Promise.resolve([]);
 
   useEffect(() => {
     loadPast().then((mine) => mine[0] && setChat((c) => (c.items.length ? c : mine[0])));
@@ -75,7 +77,7 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
 
   const send = async (text) => {
     const message = text.trim();
-    if ((!message && !images.length) || busy) return;
+    if (!project || (!message && !images.length) || busy) return;
     if (!connected) return onConnect();
 
     const content = [];
@@ -156,7 +158,7 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
   return (
     <div className="chat">
       <div className="chat__bar">
-        <button type="button" className="button" disabled={busy} onClick={() => { setChat(newChat(project.name)); setShowPast(false); }}><Plus size={15} /> New chat</button>
+        <button type="button" className="button" disabled={busy || !project} onClick={() => { setChat(newChat(project?.name || '')); setShowPast(false); }}><Plus size={15} /> New chat</button>
         <button type="button" className="button" disabled={busy || !past.length} onClick={() => setShowPast((s) => !s)}><History size={15} /> History</button>
         <span className="app__spacer" />
         <select className="chat__model" value={model} onChange={(e) => setModel(e.target.value)} aria-label="Claude model">
@@ -168,7 +170,7 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
           {past.map((c) => (
             <li key={c.id}>
               <button type="button" className="chat__past" onClick={() => { setChat(c); setShowPast(false); }}>{c.title} <span className="muted">{new Date(c.updatedAt).toLocaleDateString()}</span></button>
-              <button type="button" className="icon-button" aria-label={`Delete chat ${c.title}`} onClick={async () => { await db.remove('chats', c.id); if (c.id === chat.id) setChat(newChat(project.name)); loadPast(); }}><Trash2 size={14} /></button>
+              <button type="button" className="icon-button" aria-label={`Delete chat ${c.title}`} onClick={async () => { await db.remove('chats', c.id); if (c.id === chat.id) setChat(newChat(project?.name || '')); loadPast(); }}><Trash2 size={14} /></button>
             </li>
           ))}
         </ul>
@@ -178,9 +180,10 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
         {!chat.items.length && (
           <div className="chat__empty">
             <h2>What would you like to fix?</h2>
+            {!project && <p className="chat__empty-note">Choose a project folder to start. Your files stay in your browser.</p>}
             <div className="chat__suggestions">
               {SUGGESTIONS.map(([Icon, label, prompt]) => (
-                <button key={label} type="button" className="chat__suggestion" onClick={() => setDraft(prompt)}><Icon size={17} /> {label}</button>
+                <button key={label} type="button" className="chat__suggestion" disabled={!project} onClick={() => setDraft(prompt)}><Icon size={17} /> {label}</button>
               ))}
             </div>
           </div>
@@ -195,7 +198,7 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
             );
           }
           if (item.type === 'assistant') return <div key={item.id} className="message message--assistant"><span className="message__author">Claude</span><Markdown text={item.text} /></div>;
-          if (item.type === 'proposal') return <Proposal key={item.id} item={item} writable={project.writable} busy={busy || working} onApply={() => apply(item)} onReject={() => patch(item.id, { status: 'rejected', report: 'rejected by the person' })} onUndo={() => undo(item)} />;
+          if (item.type === 'proposal') return <Proposal key={item.id} item={item} writable={!!project?.writable} busy={busy || working} onApply={() => apply(item)} onReject={() => patch(item.id, { status: 'rejected', report: 'rejected by the person' })} onUndo={() => undo(item)} />;
           if (item.type === 'error') {
             return (
               <div key={item.id} className="banner banner--error" role="alert">
@@ -210,7 +213,11 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
       </div>
 
       <form className="composer" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
-        {!connected && <div className="composer__locked">Connect Claude to start chatting. <button type="button" className="link-button" onClick={onConnect}>Connect Claude</button></div>}
+          {!project ? (
+            <div className="composer__locked">Choose a folder to start chatting. <button type="button" className="link-button" onClick={onChooseFolder}>Choose folder</button></div>
+          ) : !connected && (
+            <div className="composer__locked">Connect Claude to start chatting. <button type="button" className="link-button" onClick={onConnect}>Connect Claude</button></div>
+          )}
         {images.length > 0 && (
           <div className="composer__images">
             {images.map((img, i) => (
@@ -224,14 +231,14 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
         <div className="composer__row">
           <label className="icon-button" title="Attach a screenshot or design image">
             <ImagePlus size={19} />
-            <input type="file" accept="image/*" multiple hidden onChange={(e) => { addImages(e.target.files); e.target.value = ''; }} />
+            <input type="file" accept="image/*" multiple hidden disabled={!project} onChange={(e) => { addImages(e.target.files); e.target.value = ''; }} />
           </label>
           <textarea
             ref={input}
             className="composer__input"
             rows={2}
             value={draft}
-            disabled={!connected}
+            disabled={!project || !connected}
             placeholder="Ask about your project, or describe a problem…"
             aria-label="Message"
             onChange={(e) => setDraft(e.target.value)}
@@ -246,7 +253,7 @@ export default function Chat({ project, info, connected, draft, setDraft, onConn
           {busy ? (
             <button type="button" className="button" onClick={() => abort.current?.abort()}><Square size={15} /> Stop</button>
           ) : (
-            <button type="submit" className="button button--primary" disabled={!connected || (!draft.trim() && !images.length)}><Send size={16} /> Send</button>
+            <button type="submit" className="button button--primary" disabled={!project || !connected || (!draft.trim() && !images.length)}><Send size={16} /> Send</button>
           )}
         </div>
       </form>

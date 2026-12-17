@@ -89,9 +89,13 @@ try {
     return (await (await (await root.getDirectoryHandle('src')).getFileHandle('cart.js')).getFile()).text();
   });
   const original = await disk();
-  await page.screenshot({ path: `${SHOTS}/1-welcome.png` });
+  await page.getByRole('button', { name: 'Chat', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Overview', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Backups', exact: true }).waitFor();
+  assert.ok(await page.getByRole('textbox', { name: 'Message' }).isDisabled(), 'chat is locked until a project folder is selected');
+  await page.screenshot({ path: `${SHOTS}/1-workspace.png` });
 
-  await page.getByRole('button', { name: 'Add Folder' }).click();
+  await page.locator('header').getByRole('button', { name: 'Choose folder' }).click();
   await page.getByRole('button', { name: 'src' }).click();
   await page.getByRole('button', { name: 'cart.js' }).click();
   await page.getByText('items.reduce').waitFor();
@@ -171,7 +175,7 @@ try {
   other.on('pageerror', (e) => errors.push(e.message));
   await other.addInitScript(() => { delete window.showDirectoryPicker; });
   await other.goto(BASE);
-  const [chooser] = await Promise.all([other.waitForEvent('filechooser'), other.getByRole('button', { name: 'Add Folder' }).click()]);
+  const [chooser] = await Promise.all([other.waitForEvent('filechooser'), other.locator('header').getByRole('button', { name: 'Choose folder' }).click()]);
   await chooser.setFiles(fileURLToPath(new URL('../lib/', import.meta.url)));
   await other.getByText('This browser can only read your folder').waitFor();
   await other.getByRole('button', { name: 'project', exact: true }).waitFor();

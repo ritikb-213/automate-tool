@@ -5,7 +5,7 @@ TaskFixer has a browser app that runs at [website-xi-ochre-73.vercel.app](https:
 ## Use TaskFixer in a browser
 
 1. Open the hosted website URL above.
-2. Choose **Add Folder** and grant the browser permission to read the project. The project stays in your browser; it is not uploaded to TaskFixer.
+2. Choose a project folder in the workspace and grant the browser permission to read it. The project stays in your browser; it is not uploaded to TaskFixer.
 3. To chat with Claude, connect an Anthropic API key. It is encrypted in an HttpOnly session cookie and API usage is billed separately by Anthropic.
 4. Review Claude's proposed changes and explicitly approve before applying. Backups and chat history are kept in that browser's local storage.
 

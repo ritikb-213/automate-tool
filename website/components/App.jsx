@@ -6,7 +6,6 @@ import { canPickFolder, fromFileList, loadFolder, pickFolder } from '@/lib/proje
 import { inspectProject } from '@/lib/project/checks';
 import ClaudeStatus from './ClaudeStatus';
 import ConnectDialog from './ConnectDialog';
-import Welcome from './Welcome';
 import FileTree from './FileTree';
 import FileViewer from './FileViewer';
 import Chat from './Chat';
@@ -81,7 +80,15 @@ export default function App() {
         )}
         <span className="app__brand"><Wrench size={18} /> TaskFixer</span>
         <span className="app__spacer" />
-        {project && <button type="button" className="button" onClick={addFolder} aria-label="Change folder" title="Change folder"><FolderOpen size={16} /> <span className="button__label">Change folder</span></button>}
+        <button
+          type="button"
+          className="button"
+          onClick={addFolder}
+          aria-label={project ? 'Change folder' : 'Choose folder'}
+          title={project ? 'Change folder' : 'Choose folder'}
+        >
+          <FolderOpen size={16} /> <span className="button__label">{project ? 'Change folder' : 'Choose folder'}</span>
+        </button>
         <ClaudeStatus connected={connected} onConnect={() => setConnecting(true)} onDisconnected={() => setConnected(false)} />
       </header>
 
@@ -99,43 +106,67 @@ export default function App() {
 
       {error && <div className="banner banner--error" role="alert">{error}</div>}
 
-      {!project ? (
-        <Welcome connected={connected} loading={loading} recent={recent} onAdd={addFolder} onReopen={reopen} onConnect={() => setConnecting(true)} />
-      ) : (
-        <div className="workspace">
-          <aside className={`workspace__sidebar${sidebar ? ' workspace__sidebar--open' : ''}`}>
+      <div className="workspace">
+        <aside className={`workspace__sidebar${sidebar ? ' workspace__sidebar--open' : ''}`}>
+          {project ? (
             <div className="workspace__project" title={project.name}><FolderOpen size={16} /> {project.name}</div>
+          ) : (
+            <div className="workspace__project"><FolderOpen size={16} /> Project files</div>
+          )}
+          {project ? (
             <FileTree key={`${project.name}-${version}`} paths={[...project.files.keys()]} active={openPath} onOpen={(p) => { setOpenPath(p); setSidebar(false); }} />
-          </aside>
-          <main className="workspace__main">
-            <nav className="tabs">
-              {TABS.map(([id, label, Icon]) => (
-                <button key={id} type="button" className={`tabs__item${tab === id && !openPath ? ' tabs__item--active' : ''}`} onClick={() => { setTab(id); setOpenPath(null); }}>
-                  <Icon size={15} /> {label}
-                </button>
-              ))}
-              {loading && <span className="tabs__note">{loading}</span>}
-            </nav>
-            {!project.writable && <div className="banner banner--warn">This browser can only read your folder. Use Chrome or Edge to apply fixes directly; here you can download changed files instead.</div>}
-            {openPath && <FileViewer key={`${openPath}-${version}`} project={project} path={openPath} onClose={() => setOpenPath(null)} onAsk={ask} />}
-            <div className="workspace__panel" hidden={!!openPath || tab !== 'chat'}>
-              <Chat
-                key={project.id}
-                project={project}
-                info={info}
-                connected={connected}
-                draft={draft}
-                setDraft={setDraft}
-                onConnect={() => setConnecting(true)}
-                onExpired={() => setConnected(false)}
-                onFilesChanged={refresh}
-              />
+          ) : (
+            <div className="workspace__empty-files">
+              <p>Choose a project folder to see its files here.</p>
+              {recent && <button type="button" className="link-button" onClick={reopen}>Reopen “{recent.name}”</button>}
             </div>
-            {!openPath && tab === 'overview' && <Overview project={project} info={info} onAsk={ask} onOpen={setOpenPath} />}
-            {!openPath && tab === 'backups' && <Backups project={project} />}
-          </main>
-        </div>
-      )}
+          )}
+        </aside>
+        <main className="workspace__main">
+          <nav className="tabs">
+            {TABS.map(([id, label, Icon]) => (
+              <button key={id} type="button" className={`tabs__item${tab === id && !openPath ? ' tabs__item--active' : ''}`} onClick={() => { setTab(id); setOpenPath(null); }}>
+                <Icon size={15} /> {label}
+              </button>
+            ))}
+            {loading && <span className="tabs__note">{loading}</span>}
+          </nav>
+          {project && !project.writable && <div className="banner banner--warn">This browser can only read your folder. Use Chrome or Edge to apply fixes directly; here you can download changed files instead.</div>}
+          {openPath && <FileViewer key={`${openPath}-${version}`} project={project} path={openPath} onClose={() => setOpenPath(null)} onAsk={ask} />}
+          <div className="workspace__panel" hidden={!!openPath || tab !== 'chat'}>
+            <Chat
+              key={project?.id || 'empty-workspace'}
+              project={project}
+              info={info}
+              connected={connected}
+              draft={draft}
+              setDraft={setDraft}
+              onConnect={() => setConnecting(true)}
+              onChooseFolder={addFolder}
+              onExpired={() => setConnected(false)}
+              onFilesChanged={refresh}
+            />
+          </div>
+          {!openPath && tab === 'overview' && (project ? (
+            <Overview project={project} info={info} onAsk={ask} onOpen={setOpenPath} />
+          ) : (
+            <div className="workspace__empty-state">
+              <h2>Choose a project folder</h2>
+              <p>TaskFixer needs your permission to read the project before it can show an overview.</p>
+              <button type="button" className="button button--primary" onClick={addFolder}><FolderOpen size={16} /> Choose folder</button>
+            </div>
+          ))}
+          {!openPath && tab === 'backups' && (project ? (
+            <Backups project={project} />
+          ) : (
+            <div className="workspace__empty-state">
+              <h2>Choose a project folder</h2>
+              <p>Backups are kept in this browser for each project you open.</p>
+              <button type="button" className="button button--primary" onClick={addFolder}><FolderOpen size={16} /> Choose folder</button>
+            </div>
+          ))}
+        </main>
+      </div>
 
       {connecting && <ConnectDialog onClose={() => setConnecting(false)} onConnected={() => { setConnected(true); setConnecting(false); }} />}
     </div>
