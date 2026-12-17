@@ -1634,3 +1634,59 @@ a.button {
     align-content: start;
   }
 }
+
+
+.landing {
+  min-height: 100vh;
+  background: $color-bg;
+  color: $color-text;
+  &__nav {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: $space * 2;
+    padding: 14px $space * 4;
+    background: rgba($color-surface, 0.88); backdrop-filter: blur(10px);
+    border-bottom: 1px solid $color-border;
+  }
+  &__brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; color: $color-primary; }
+  &__nav-actions { display: flex; flex-wrap: wrap; align-items: center; gap: $space * 1.5; }
+  &__nav-link { text-decoration: none; color: $color-muted; font-weight: 500; &:hover { color: $color-text; } @include tablet-down { display: none; } }
+  &__hero { max-width: 960px; margin: 0 auto; padding: 64px $space * 3 48px; text-align: center; }
+  &__badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; @include tone($color-primary); margin-bottom: $space * 2; }
+  &__title { font-size: clamp(30px, 5vw, 48px); font-weight: 800; letter-spacing: -0.03em; margin: 0 auto $space * 2; max-width: 780px; }
+  &__subtitle { font-size: 17px; color: $color-muted; max-width: 660px; margin: 0 auto $space * 3; line-height: 1.6; }
+  &__cta { display: flex; flex-wrap: wrap; justify-content: center; gap: $space * 1.5; margin-bottom: $space * 1.5; }
+  &__download-btn { padding: 12px 22px; font-size: 15px; }
+  &__meta { font-size: 13px; color: $color-muted; margin-bottom: $space * 4; }
+  &__preview {
+    background: $color-surface; border: 1px solid $color-border; border-radius: $radius; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14); overflow: hidden; text-align: left;
+    &-bar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; background: $color-bg; border-bottom: 1px solid $color-border;
+      span { width: 10px; height: 10px; border-radius: 50%; background: #cbd5e1; }
+      small { margin-left: 8px; color: $color-muted; font-family: ui-monospace, monospace; }
+    }
+    &-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: $space * 2; padding: $space * 3; }
+    &-stat { padding: $space * 2; border: 1px solid $color-border; border-radius: 8px; background: $color-bg;
+      strong { display: block; font-size: 15px; margin-bottom: 4px; color: $color-text; }
+      span { font-size: 13.5px; color: $color-muted; }
+    }
+  }
+  &__section { max-width: 960px; margin: 0 auto; padding: 48px $space * 3; }
+  &__section--alt { background: $color-surface; border-top: 1px solid $color-border; max-width: none; > * { max-width: 960px; margin-left: auto; margin-right: auto; } }
+  &__h2 { font-size: 26px; font-weight: 700; text-align: center; margin: 0 0 $space * 4; }
+  &__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: $space * 2; }
+  &__feature { background: $color-surface; border: 1px solid $color-border; border-radius: $radius; padding: $space * 2.5; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    h3 { margin: $space * 1.5 0 $space; font-size: 16px; }
+    p { margin: 0; color: $color-muted; font-size: 13.5px; }
+  }
+  &__icon { color: $color-primary; }
+  &__steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: $space * 2; margin-bottom: $space * 4; }
+  &__step { display: flex; gap: $space * 1.5; align-items: flex-start; padding: $space * 2; border: 1px solid $color-border; border-radius: $radius; background: $color-bg;
+    &-num { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: $color-primary; color: #fff; font-weight: 700; font-size: 13px; }
+    h3 { margin: 0 0 4px; font-size: 15px; }
+    p { margin: 0; color: $color-muted; font-size: 13.5px; }
+  }
+  &__reqs { background: $color-bg; border: 1px solid $color-border; border-radius: $radius; padding: $space * 2.5;
+    h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 $space * 1.5; }
+    ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    li { display: flex; align-items: center; gap: 8px; color: $color-text; svg { color: $color-success; flex: none; } }
+  }
+}

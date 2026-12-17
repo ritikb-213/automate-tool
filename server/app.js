@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import express from 'express';
 import spawn from 'cross-spawn';
 import { APP_ROOT } from './config.js';
 import { createStore, newId } from './store.js';
 import { createSettings } from './settings.js';
+import { createUserAuth } from './auth/users.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
 import { findBrowser } from './browser/normalWindow.js';
 import { openInVsCode, vsCodeCandidates } from './editor.js';
@@ -39,17 +41,80 @@ function pickFolder() {
 
 export function createApp(config, overrides = {}) {
   fs.mkdirSync(config.dataDir, { recursive: true });
-  const store = createStore(config.dataDir);
-  const settings = createSettings(config.dataDir);
-  // One private browser for the websites being inspected, and one per ticket platform, so sign-ins never mix.
-  const browser = createBrowser(config.dataDir);
+  const allowRemote = process.env.HOST === '0.0.0.0';
+  const userAuth = createUserAuth(config.dataDir);
+  const reqStorage = new AsyncLocalStorage();
+  const userContexts = new Map();
   const signInBrowser = overrides.signInBrowser || findBrowser();
-  const trackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(config.dataDir, { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
-  const spaces = { site: browser, ...trackers };
+  const provider = overrides.provider || createProvider(config);
+  const chooseFolder = overrides.pickFolder || pickFolder;
+  const openEditor = overrides.openEditor || ((folder) => openInVsCode(folder, { candidates: vsCodeCandidates({ ...process.env, VSCODE_PATH: config.vscodePath || process.env.VSCODE_PATH }) }));
+
+  const proxyFor = (key) => new Proxy({}, {
+    get(_, prop) {
+      const target = (reqStorage.getStore() || getUserContext('local'))[key];
+      const val = target[prop];
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+  const store = proxyFor('store');
+  const settings = proxyFor('settings');
+  const browser = proxyFor('browser');
+  const trackers = proxyFor('trackers');
+  const spaces = proxyFor('spaces');
+  const pipeline = proxyFor('pipeline');
+
+  function getUserContext(userId) {
+    if (userContexts.has(userId)) return userContexts.get(userId);
+    const dataDir = allowRemote ? path.join(config.dataDir, 'users', userId) : config.dataDir;
+    fs.mkdirSync(dataDir, { recursive: true });
+    const uStore = createStore(dataDir);
+    const uSettings = createSettings(dataDir);
+    const uBrowser = createBrowser(dataDir);
+    const uTrackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(dataDir, { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
+    const uSpaces = { site: uBrowser, ...uTrackers };
+    const uPlatform = (key) => {
+      const known = PLATFORMS.find((p) => p.key === key);
+      if (!known) throw new Error('Unknown platform');
+      const saved = uSettings.read().platforms[key] || {};
+      return { key, name: known.name, url: saved.url || known.home, connected: !!saved.connected, expired: !!saved.expired };
+    };
+    const uSavePlatform = (key, changes) => uSettings.update({ platforms: { ...uSettings.read().platforms, [key]: { ...uSettings.read().platforms[key], ...changes } } });
+    const uNoteSignIn = (key, needsSignIn) => uSavePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (uPlatform(key).connected || uPlatform(key).expired) });
+    const uPlatformFor = (url) => PLATFORMS.find((p) => { const home = uPlatform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
+    const uRequireClaude = async () => {
+      if (!uSettings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
+      const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
+      if (!status.signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
+    };
+    const uPipeline = createPipeline({
+      config: { ...config, dataDir },
+      store: uStore,
+      provider,
+      requireClaude: uRequireClaude,
+      openEditor,
+      autonomous: () => uSettings.read().autonomous !== false,
+      browser: {
+        ...uBrowser,
+        readTaskPage: async (url, out, key) => {
+          const used = key || uPlatformFor(url);
+          const page = await (uTrackers[used] || uBrowser).readTaskPage(url, out);
+          if (used && page.needsSignIn) uNoteSignIn(used, true);
+          return page;
+        },
+      },
+    });
+    uPipeline.recover();
+    uPipeline.removeLeftovers();
+    const ctx = { store: uStore, settings: uSettings, browser: uBrowser, trackers: uTrackers, spaces: uSpaces, pipeline: uPipeline };
+    userContexts.set(userId, ctx);
+    return ctx;
+  }
+
   const space = (req) => {
-    const found = spaces[req.body?.space || req.query.space || 'site'];
-    if (!found) throw new Error('Unknown browser screen');
-    return found;
+    const foundSpace = spaces[req.body?.space || req.query.space || 'site'];
+    if (!foundSpace) throw new Error('Unknown browser screen');
+    return foundSpace;
   };
   /** A platform's saved address and whether it is signed in. */
   const platform = (key) => {
@@ -62,9 +127,6 @@ export function createApp(config, overrides = {}) {
   /** What a read of a platform page says about its sign-in. */
   const noteSignIn = (key, needsSignIn) => savePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (platform(key).connected || platform(key).expired) });
   const platformFor = (url) => PLATFORMS.find((p) => { const home = platform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
-  const provider = overrides.provider || createProvider(config);
-  const chooseFolder = overrides.pickFolder || pickFolder;
-  const openEditor = overrides.openEditor || ((folder) => openInVsCode(folder, { candidates: vsCodeCandidates({ ...process.env, VSCODE_PATH: config.vscodePath || process.env.VSCODE_PATH }) }));
 
   const claudeState = async () => {
     const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
@@ -74,21 +136,6 @@ export function createApp(config, overrides = {}) {
     if (!settings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
     if (!(await claudeState()).signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
   };
-  const pipeline = createPipeline({
-    config, store, provider, requireClaude, openEditor, autonomous: () => settings.read().autonomous !== false,
-    // A ticket link is read with its platform's sign-in.
-    browser: {
-      ...browser,
-      readTaskPage: async (url, out, key) => {
-        const used = key || platformFor(url);
-        const page = await (trackers[used] || browser).readTaskPage(url, out);
-        if (used && page.needsSignIn) noteSignIn(used, true);
-        return page;
-      },
-    },
-  });
-  pipeline.recover();
-  pipeline.removeLeftovers();
 
   const mustGet = (kind, id) => {
     const record = store.get(kind, id);
@@ -158,6 +205,52 @@ export function createApp(config, overrides = {}) {
     return next();
   });
   app.use(express.json({ limit: '50mb' }));
+
+  app.get('/download/windows', (_req, res) => {
+    const localZip = path.join(APP_ROOT, 'taskfixer-windows.zip');
+    if (fs.existsSync(localZip)) {
+      return res.download(localZip, 'TaskFixer-Windows.zip');
+    }
+    return res.redirect('https://github.com/ritikb-213/automate-tool/archive/refs/heads/main.zip');
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    if (!allowRemote) return res.json({ user: { id: 'local', username: 'local' }, authRequired: false });
+    const user = userAuth.readSession(req);
+    return res.json({ user, authRequired: true });
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    try {
+      const user = userAuth.register(req.body?.username, req.body?.password);
+      userAuth.setCookie(res, user, req);
+      return res.json({ user });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const user = userAuth.verify(req.body?.username, req.body?.password);
+      userAuth.setCookie(res, user, req);
+      return res.json({ user });
+    } catch (err) {
+      return res.status(401).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    userAuth.clearCookie(res);
+    return res.json({ ok: true });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (!allowRemote) return reqStorage.run(getUserContext('local'), next);
+    const user = userAuth.readSession(req);
+    if (!user) return res.status(401).json({ error: 'Sign in required' });
+    return reqStorage.run(getUserContext(user.id), next);
+  });
 
   const handle = (fn) => async (req, res) => {
     try {

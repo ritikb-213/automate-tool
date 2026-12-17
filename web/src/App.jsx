@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, Wrench } from 'lucide-react';
-import { useApi } from './api.js';
+import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, Wrench } from 'lucide-react';
+import { api, useApi } from './api.js';
+import Auth from './pages/Auth.jsx';
+import Landing from './pages/Landing.jsx';
 import SignIns from './pages/SignIns.jsx';
 import ClaudeButton from './components/ClaudeButton.jsx';
 import Dashboard from './pages/Dashboard.jsx';
@@ -28,6 +30,23 @@ function useRoute() {
 }
 
 export default function App() {
+  const [auth, setAuth] = useState({ checked: false, authRequired: false, user: null });
+  const [showAuth, setShowAuth] = useState(false);
+  useEffect(() => {
+    api.get('/auth/me')
+      .then((res) => setAuth({ checked: true, authRequired: !!res.authRequired, user: res.user || null }))
+      .catch(() => setAuth({ checked: true, authRequired: false, user: null }));
+  }, []);
+
+  if (!auth.checked) return null;
+  if (auth.authRequired && !auth.user) {
+    if (!showAuth) return <Landing onSignIn={() => setShowAuth(true)} />;
+    return <Auth onDone={(user) => setAuth({ checked: true, authRequired: true, user })} />;
+  }
+  return <MainApp auth={auth} onLogout={async () => { await api.post('/auth/logout', {}); setAuth((a) => ({ ...a, user: null })); setShowAuth(false); }} />;
+}
+
+function MainApp({ auth, onLogout }) {
   const [page, id] = useRoute();
   const pageLabel = NAV.find(([path]) => path === page)?.[1] || 'Dashboard';
   const [theme, setTheme] = useState(() => window.localStorage.getItem('taskfixer-theme') === 'dark' ? 'dark' : 'light');
@@ -60,6 +79,12 @@ export default function App() {
       </nav>
       <div className="layout__body">
         <header className="layout__top">
+          {auth?.authRequired && auth?.user && (
+            <div className="row" style={{ marginRight: 'auto' }}>
+              <span className="muted" style={{ fontSize: 13 }}>Signed in as <strong>{auth.user.username}</strong></span>
+              <button type="button" className="icon-button" title="Log out" onClick={onLogout}><LogOut size={16} /></button>
+            </div>
+          )}
           <div className="layout__context"><strong>TaskFixer</strong>{pageLabel !== 'Dashboard' ? ` / ${pageLabel}` : ''}</div>
           <button type="button" className="theme-toggle" onClick={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
             aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>
