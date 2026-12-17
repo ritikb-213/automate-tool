@@ -1,0 +1,11 @@
+{
+  "buildCommand": "npm run build",
+  "outputDirectory": "web/dist",
+  "redirects": [
+    {
+      "source": "/:path*",
+      "destination": "https://website-xi-ochre-73.vercel.app/:path*",
+      "permanent": false
+    }
+  ]
+}
