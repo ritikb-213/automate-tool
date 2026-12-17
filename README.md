@@ -81,7 +81,7 @@ Links come from prnt.sc (Lightshot), which has no upload connection for other pr
 - Claude cannot edit or run anything. It returns a change list that guarded code applies.
 - No copy of the whole folder is made. The original of each file being changed is kept and checked first. If that fails, nothing changes.
 - Never edited: `.env`, keys, `wp-config.php`, `package.json`, lock files, `.git`, `node_modules`, `vendor`, deployment files, build output.
-- Git is never run. Nothing is deployed or published.
+- TaskFixer never commits, pushes, or deploys project changes.
 - Ticket platforms are only read. You paste updates yourself.
 - Figma access only reads.
 
@@ -99,25 +99,28 @@ Sign-in is done by the official Claude Code program. TaskFixer never receives yo
 
 ## Limits
 
-- The desktop app cannot run on Vercel or another web host: it needs your folders, a browser and your Claude sign-in. The `website` folder is a separate, simpler Next.js app that can be hosted.
+- Vercel can host the same TaskFixer interface, but it cannot host the Windows services. Run `start.bat` on the computer that has your projects, browser profiles, and Claude sign-in, then pair that computer with the hosted page.
 - It does not start your local development site and does not publish changes to a live site.
 - Interactive flows are not tested for you.
 - Screenshots inside collapsed ("show more") comments are not seen until the ticket shows them.
 - Verification reads pictures, the code and your scripts; it does not click through your site.
 - Script and path checks reduce risk; they are not a sandbox. Only add projects you trust.
 
-## Deploy the hosted web app to Vercel
+## Use the same UI from Vercel
 
-The repository root is the desktop app. Its `npm run build` writes static assets to `web/dist`; those assets alone are not a working Vercel deployment because the desktop app also needs its local Express server. Do not set Vercel's output directory to `web/dist`.
+Vercel serves the same Vite interface as `start.bat`. Windows-only work still runs on your computer through a loopback-only companion; the hosted page does not receive your project files or Claude credentials directly.
 
-To deploy the separate hosted app:
+### Vercel project setup
 
-1. In Vercel, open the project **Settings > Build and Deployment** and set **Root Directory** to `website`.
-2. Select the **Next.js** framework preset. Leave the build command, install command and output directory at their Next.js defaults (`npm run build`; Vercel manages `.next`).
-3. Add `SESSION_SECRET` in **Settings > Environment Variables** for each environment you deploy. Use a securely generated random value of at least 32 bytes. The hosted app encrypts each visitor's Claude API-key session with this secret.
-4. Redeploy. Visitors provide their own Anthropic API key in the hosted app; do not add `ANTHROPIC_API_KEY` to Vercel.
+1. In Vercel, open **Settings > Build and Deployment** and set **Root Directory** to the repository root (`.`), not `website`.
+2. The root `vercel.json` runs `npm run build` and publishes `web/dist`. Redeploy after changing the Root Directory.
+3. Use the exact deployed origin in `TASKFIXER_WEB_ORIGIN` in your local `.env`. The default in `.env.example` is `https://website-xi-ochre-73.vercel.app`. If you use a custom domain, change it to that domain's origin (scheme and host only).
+4. On the computer that has your projects, start TaskFixer with `start.bat` and keep its window open. The window prints a one-time pairing code valid for 15 minutes.
+5. Open the Vercel page on that same computer, choose **Connect local app**, and enter the code. Your browser may ask permission for the site to connect to a local device; allow it for the configured TaskFixer site.
 
-The `website/vercel.json` file identifies this subproject as Next.js. The Vercel project's **Root Directory** must still be set to `website`; a `vercel.json` file cannot change that project setting.
+Pairing is specific to the configured Vercel origin. The local service listens only on `127.0.0.1`; its API requires a random browser token and the one-time pairing code. Use the local page at `http://127.0.0.1:4317` as usual if you do not want to use Vercel.
+
+Vercel hosts only the UI. Do not configure a shared `ANTHROPIC_API_KEY`; Claude sign-in and project data remain on the computer running the companion.
 
 ## Where data lives
 

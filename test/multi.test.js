@@ -203,7 +203,7 @@ test('many tickets: parallel, no overwrites, memory, chat, report, waiting line'
     await page.setViewportSize({ width, height });
     for (const route of ['', `tasks/${first.id}`, 'tasks', 'reports', 'signins', 'settings']) {
       await page.goto(`${ui.url}/#/${route}`);
-      await page.locator('.page-title').waitFor();
+      await page.locator(route ? '.page-title' : '.dashboard-hero').waitFor();
       await page.waitForTimeout(500);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `/${route} overflows at ${width}px`);
       await snap(`m3-${width}-${route.split('/')[0] || 'home'}`);

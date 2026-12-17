@@ -236,7 +236,7 @@ test('three platforms: login, use another account, ticket link to finished fix, 
   await page.setViewportSize({ width: 390, height: 844 });
   for (const route of ['', 'projects', 'tasks', 'signins', 'settings', 'reports', 'chat', 'inspect']) {
     await page.goto(`${ui.url}/#/${route}`);
-    await page.locator('.page-title').waitFor();
+    await page.locator(route ? '.page-title' : '.dashboard-hero').waitFor();
     await page.waitForTimeout(500);
     assert.doesNotMatch(await page.locator('body').innerText(), /opusriver/i, route);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `/${route} overflows on a phone`);

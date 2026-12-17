@@ -3,6 +3,7 @@ import { Copy, Upload } from 'lucide-react';
 import { api } from '../api.js';
 import { Action, Card, LABELS, Notice } from './ui.jsx';
 import BrowserView from './BrowserView.jsx';
+import { ProtectedAsset } from './ProtectedAsset.jsx';
 
 const SIZES = ['desktop', 'tablet', 'mobile'];
 
@@ -37,8 +38,8 @@ export default function Results({ task, act, reload, platform }) {
               <figcaption>{label}{label === 'After' && shot?.changedPercent != null && <span className="muted"> · {shot.changedPercent}% of pixels changed</span>}</figcaption>
               {shot?.file ? (
                 <>
-                  {shot.section && <img className="compare__section" src={src(shot.section)} alt={`${label}: affected section`} />}
-                  <a className="compare__page" href={src(shot.file)} target="_blank" rel="noreferrer"><img src={src(shot.file)} alt={`${label}: full page`} /></a>
+                  {shot.section && <ProtectedAsset className="compare__section" src={src(shot.section)} alt={`${label}: affected section`} />}
+                  <ProtectedAsset linkClassName="compare__page" src={src(shot.file)} alt={`${label}: full page`} />
                   <Action variant="secondary" icon={Upload} onClick={async () => {
                     // Opened first, while this still counts as your click.
                     window.open('https://prnt.sc/', '_blank', 'noopener');

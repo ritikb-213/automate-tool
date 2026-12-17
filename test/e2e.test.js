@@ -115,7 +115,7 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
 
   // It opens straight on the dashboard, with no login.
   await page.goto(ui.url);
-  await page.getByRole('heading', { name: 'Dashboard' }).waitFor();
+  await page.getByRole('heading', { name: 'Turn feedback into fixes.' }).waitFor();
   await snap('00-start');
   assert.equal(await page.getByRole('button', { name: 'Log out' }).count(), 0);
   await page.goto(`${ui.url}/#/signins`);
@@ -253,7 +253,7 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
   await page.setViewportSize({ width: 390, height: 844 });
   for (const route of ['', 'projects', 'tasks', `tasks/${task.id}`, 'inspect', 'settings']) {
     await page.goto(`${ui.url}/#/${route}`);
-    await page.locator('.page-title').waitFor();
+    await page.locator(route ? '.page-title' : '.dashboard-hero').waitFor();
     await page.waitForTimeout(800);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `/${route} overflows on a phone`);
   }
