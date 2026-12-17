@@ -144,10 +144,14 @@ export function createApp(config, overrides = {}) {
   const app = express();
   // Local only: refuse other host names (DNS rebinding) and requests made by other websites.
   app.use((req, res, next) => {
+    const allowRemote = process.env.HOST === '0.0.0.0';
     const host = (req.headers.host || '').replace(/:\d+$/, '');
     const origin = req.headers.origin;
-    const badOrigin = origin && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
-    if (!['localhost', '127.0.0.1'].includes(host) || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
+    const badHost = !allowRemote && !['localhost', '127.0.0.1'].includes(host);
+    const badOrigin = origin && (allowRemote
+      ? origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}`
+      : !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin));
+    if (badHost || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
       return res.status(403).json({ error: 'Request refused' });
     }
     res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
