@@ -1,0 +1,6 @@
+node_modules
+website
+.git
+.env
+*.zip
+debug.log
