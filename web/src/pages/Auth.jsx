@@ -15,7 +15,13 @@ export default function Auth({ onDone }) {
     setBusy(true);
     try {
       const path = mode === 'login' ? '/auth/login' : '/auth/register';
-      const data = await api.post(path, { username, password });
+      const res = await fetch(`/api${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-taskfixer': '1' },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
       onDone(data.user);
     } catch (err) {
       setError(err.message);
