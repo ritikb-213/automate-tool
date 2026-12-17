@@ -33,7 +33,8 @@ export default function App() {
   const [auth, setAuth] = useState({ checked: false, authRequired: false, user: null });
   const [showAuth, setShowAuth] = useState(false);
   useEffect(() => {
-    api.get('/auth/me')
+    fetch('/api/auth/me')
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('auth check failed'))))
       .then((res) => setAuth({ checked: true, authRequired: !!res.authRequired, user: res.user || null }))
       .catch(() => setAuth({ checked: true, authRequired: false, user: null }));
   }, []);
@@ -43,7 +44,7 @@ export default function App() {
     if (!showAuth) return <Landing onSignIn={() => setShowAuth(true)} />;
     return <Auth onDone={(user) => setAuth({ checked: true, authRequired: true, user })} />;
   }
-  return <MainApp auth={auth} onLogout={async () => { await api.post('/auth/logout', {}); setAuth((a) => ({ ...a, user: null })); setShowAuth(false); }} />;
+  return <MainApp auth={auth} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); setAuth((a) => ({ ...a, user: null })); setShowAuth(false); }} />;
 }
 
 function MainApp({ auth, onLogout }) {
