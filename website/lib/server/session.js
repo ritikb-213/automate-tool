@@ -11,6 +11,7 @@ function key() {
     // Running on your own computer: a random secret per start means you reconnect after a restart.
     secret = localSecret ??= (globalThis.__tfSecret ??= crypto.randomBytes(32).toString('hex'));
   }
+  if (Buffer.byteLength(secret) < 32) throw new Error('SESSION_SECRET must contain at least 32 bytes');
   return crypto.createHash('sha256').update(secret).digest();
 }
 

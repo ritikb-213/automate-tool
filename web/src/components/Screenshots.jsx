@@ -1,6 +1,4 @@
 /** The ticket's screenshots, and any that could not be read. */
-import { ProtectedAsset } from './ProtectedAsset.jsx';
-
 export default function Screenshots({ items = [], unread = [] }) {
   if (!items.length && !unread.length) return null;
   return (
@@ -10,9 +8,10 @@ export default function Screenshots({ items = [], unread = [] }) {
           <strong>Screenshots read ({items.length})</strong>
           <div className="shots">
             {items.map((s, i) => (
-              <ProtectedAsset key={s.url} src={s.url} alt={`Screenshot ${i + 1} (${s.source})`} linkClassName="shots__item">
+              <a key={s.url} className="shots__item" href={s.url} target="_blank" rel="noreferrer">
+                <img src={s.url} alt={`Screenshot ${i + 1} (${s.source})`} />
                 <span className="muted">{i + 1} · {s.source}</span>
-              </ProtectedAsset>
+              </a>
             ))}
           </div>
         </>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Monitor, RotateCw, Smartphone, Tablet } from 'lucide-react';
-import { api, apiFetch } from '../api.js';
+import { api } from '../api.js';
 
 const SIZES = [['desktop', Monitor], ['tablet', Tablet], ['mobile', Smartphone]];
 const SPECIAL = ['Enter', 'Backspace', 'Tab', 'Delete', 'Escape', 'Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
@@ -17,38 +17,16 @@ export default function BrowserView({ home, space = 'site' }) {
   const queue = useRef(Promise.resolve());
 
   useEffect(() => {
-    const controller = new AbortController();
-    const stream = async () => {
-      try {
-        const response = await apiFetch(`/api/browser/stream?space=${encodeURIComponent(space)}`, { signal: controller.signal });
-        if (!response.ok || !response.body) throw new Error(`Browser stream failed (${response.status})`);
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        const handleEvent = (event) => {
-          const text = event.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n');
-          if (!text) return;
-          const data = JSON.parse(text);
-          if (data.type === 'frame') setFrame(data.data);
-          else {
-            setInfo(data);
-            if (!data.open) setFrame(null);
-          }
-        };
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const events = buffer.split(/\r?\n\r?\n/);
-          buffer = events.pop() || '';
-          events.forEach(handleEvent);
-        }
-      } catch (e) {
-        if (e.name !== 'AbortError') setError(e.message);
+    const source = new EventSource(`/api/browser/stream?space=${space}`);
+    source.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      if (data.type === 'frame') setFrame(data.data);
+      else {
+        setInfo(data);
+        if (!data.open) setFrame(null);
       }
     };
-    stream();
-    return () => controller.abort();
+    return () => source.close();
   }, [space]);
   useEffect(() => { if (!editing) setAddress(info.url || home || ''); }, [info.url, home, editing]);
 

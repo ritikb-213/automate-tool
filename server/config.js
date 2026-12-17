@@ -33,12 +33,6 @@ export function desktopDir(env = process.env, home = os.homedir()) {
 export function loadConfig(overrides = {}) {
   const env = { ...readEnvFile(path.join(APP_ROOT, '.env')), ...overrides };
   const dataDir = path.resolve(env.TASKFIXER_DATA_DIR || defaultDataDir());
-  const webOrigin = String(env.TASKFIXER_WEB_ORIGIN || '').trim().replace(/\/$/, '');
-  if (webOrigin) {
-    let parsed;
-    try { parsed = new URL(webOrigin); } catch { throw new Error('TASKFIXER_WEB_ORIGIN must be an HTTPS origin, for example https://taskfixer.vercel.app'); }
-    if (parsed.protocol !== 'https:' || parsed.origin !== webOrigin) throw new Error('TASKFIXER_WEB_ORIGIN must be an HTTPS origin without a path');
-  }
   return {
     // A separate data folder (as the tests use) keeps its backups with it.
     backupDir: path.resolve(env.TASKFIXER_BACKUP_DIR || (env.TASKFIXER_DATA_DIR ? path.join(dataDir, 'backups') : path.join(desktopDir(), 'TaskFixer Backups'))),
@@ -51,6 +45,5 @@ export function loadConfig(overrides = {}) {
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
     claudeCommand: env.CLAUDE_COMMAND || 'claude',
     figmaToken: env.FIGMA_TOKEN || '',
-    webOrigin,
   };
 }

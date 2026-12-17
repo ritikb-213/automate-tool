@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { api, useApi } from '../api.js';
 import { Action, Card, Notice, Status } from '../components/ui.jsx';
-import { ProtectedAsset, ProtectedAssetLink } from '../components/ProtectedAsset.jsx';
 
 const List = ({ title, items }) =>
   items?.length ? (
@@ -43,7 +42,7 @@ function Screens({ task }) {
                 <figure key={label} className="compare__shot">
                   <figcaption>{label}</figcaption>
                   {file ? (
-                    <ProtectedAsset linkClassName="compare__image-link" className="compare__image" src={url(file)} alt={`${label} ${shot.viewport}`} />
+                    <a href={url(file)} target="_blank" rel="noreferrer"><img className="compare__image" src={url(file)} alt={`${label} ${shot.viewport}`} /></a>
                   ) : <p className="muted">Not captured</p>}
                 </figure>
               ))}
@@ -92,7 +91,7 @@ export default function TaskDetail({ id }) {
             <dt>Screenshots</dt>
             <dd>
               {[...task.before, ...(task.after || [])].filter((s) => s.file && s.viewport === 'desktop').map((s) => (
-                <ProtectedAssetLink key={s.file} className="summary__link" src={`/files/${task.id}/${s.file}`}>{s.file}</ProtectedAssetLink>
+                <a key={s.file} className="summary__link" href={`/files/${task.id}/${s.file}`} target="_blank" rel="noreferrer">{s.file}</a>
               ))}
             </dd>
           </dl>

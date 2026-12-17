@@ -12,10 +12,9 @@ Other systems: `npm ci && npm run build && npm start`.
 
 ## Put it on Vercel
 
-1. Push this folder to a Git repository.
-2. In Vercel choose **Add New → Project** and import it. If the website is in a subfolder, set **Root Directory** to that folder.
-3. Add the environment variable `SESSION_SECRET` (a long random string, see `.env.example`).
-4. Deploy. Do **not** add an Anthropic API key: every visitor connects their own.
+1. Import the repository in Vercel and set **Root Directory** to `website`.
+2. Add the environment variable `SESSION_SECRET` (a random secret of at least 32 bytes) in Vercel Project Settings. Redeploy after adding it.
+3. Do **not** add a shared Anthropic API key. Each visitor connects their own key in the app.
 
 On Vercel's Hobby plan one Claude reply can run for at most 300 seconds.
 
@@ -26,7 +25,8 @@ On Vercel's Hobby plan one Claude reply can run for at most 300 seconds.
 | Reading and changing your files, backups, checks, chat history | In your browser |
 | Passing chat messages to Claude (`app/api/chat`) | On the website's server |
 
-* **Folder:** chosen with the browser's own folder window. The site only sees that folder.
+* **No local server:** users open the deployed URL. They do not need Node.js, a terminal, `start.bat`, or a companion process.
+* **Folder permission:** users choose a project folder in the browser and grant access. Browsers cannot read or edit computer files without that explicit permission.
 * **Claude:** connected with your own API key from the Claude Console. Third-party websites are not allowed to offer a
   Claude.ai account login, and API use is billed separately from a Claude subscription. The key is kept in an encrypted,
   HttpOnly cookie that disappears when you disconnect or close the browser.

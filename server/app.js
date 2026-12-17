@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import spawn from 'cross-spawn';
 import { APP_ROOT } from './config.js';
@@ -143,60 +142,12 @@ export function createApp(config, overrides = {}) {
   setTimeout(() => { try { pipeline.selfCheck(); } catch { /* the next round tries again */ } }, 8_000).unref();
 
   const app = express();
-  const webOrigin = config.webOrigin || '';
-  const companionCode = webOrigin ? (overrides.companionCode || randomBytes(18).toString('base64url')) : '';
-  const companionCodeExpiresAt = Date.now() + 15 * 60_000;
-  let companionCodeUsed = false;
-  const companionTokens = new Map();
-  const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
-  const validToken = (token) => {
-    if (!token) return false;
-    const hash = tokenHash(token);
-    const expiresAt = companionTokens.get(hash);
-    if (!expiresAt) return false;
-    if (expiresAt <= Date.now()) {
-      companionTokens.delete(hash);
-      return false;
-    }
-    return true;
-  };
-  // Keep the companion bound to loopback; only the configured hosted UI gets cross-origin access.
+  // Local only: refuse other host names (DNS rebinding) and requests made by other websites.
   app.use((req, res, next) => {
-    const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    const host = (req.headers.host || '').replace(/:\d+$/, '');
     const origin = req.headers.origin;
-    const localOrigin = origin && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
-    const hostedOrigin = origin === webOrigin && !!webOrigin;
-    if (!['localhost', '127.0.0.1'].includes(host)) {
-      return res.status(403).json({ error: 'Request refused' });
-    }
-    if (req.method === 'OPTIONS') {
-      const requestedMethod = req.headers['access-control-request-method'];
-      const requestedHeaders = (req.headers['access-control-request-headers'] || '').split(',').map((header) => header.trim().toLowerCase()).filter(Boolean);
-      if (!hostedOrigin || !['GET', 'POST'].includes(requestedMethod) ||
-        requestedHeaders.some((header) => !['authorization', 'content-type', 'x-taskfixer'].includes(header))) {
-        return res.status(403).json({ error: 'Request refused' });
-      }
-      res.set({
-        'Access-Control-Allow-Origin': webOrigin,
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-TaskFixer',
-        'Access-Control-Max-Age': '600',
-        Vary: 'Origin',
-      });
-      if (req.headers['access-control-request-private-network'] === 'true') {
-        res.set('Access-Control-Allow-Private-Network', 'true');
-      }
-      return res.status(204).end();
-    }
-    if (origin && !localOrigin && !hostedOrigin) return res.status(403).json({ error: 'Request refused' });
-    if (hostedOrigin) {
-      res.set({ 'Access-Control-Allow-Origin': webOrigin, Vary: 'Origin' });
-      const pairing = req.method === 'POST' && req.path === '/api/companion/pair';
-      const authorization = req.headers.authorization || '';
-      const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-      if (!pairing && !validToken(bearer)) return res.status(403).json({ error: 'Pair this browser with TaskFixer first' });
-    }
-    if (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1') {
+    const badOrigin = origin && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
+    if (!['localhost', '127.0.0.1'].includes(host) || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
       return res.status(403).json({ error: 'Request refused' });
     }
     res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
@@ -221,24 +172,6 @@ export function createApp(config, overrides = {}) {
   const approved = (req) => {
     if (req.body.approved !== true) throw new Error('This action needs your approval');
   };
-
-  app.post('/api/companion/pair', handle((req) => {
-    if (!webOrigin || !companionCode || companionCodeUsed || Date.now() > companionCodeExpiresAt) throw new Error('The pairing code has expired or was already used. Restart TaskFixer to get a new code.');
-    const supplied = Buffer.from(String(req.body.code || ''));
-    const expected = Buffer.from(companionCode);
-    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Error('That pairing code is not valid.');
-    companionCodeUsed = true;
-    const token = randomBytes(32).toString('base64url');
-    const tokenExpiresAt = Date.now() + 30 * 24 * 60 * 60_000;
-    companionTokens.set(tokenHash(token), tokenExpiresAt);
-    return { token, expiresAt: tokenExpiresAt };
-  }));
-  app.post('/api/companion/unpair', handle((req) => {
-    const authorization = req.headers.authorization || '';
-    const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-    companionTokens.delete(tokenHash(token));
-    return { ok: true };
-  }));
 
   app.get('/api/state', handle(async () => {
     return {
@@ -738,5 +671,5 @@ export function createApp(config, overrides = {}) {
   app.get('/', (req, res) => res.status(503).send('Run "npm run build" first.'));
 
   const close = async () => { clearInterval(timer); clearInterval(healer); await Promise.all(Object.values(spaces).map((b) => b.close())); };
-  return { app, store, pipeline, settings, close, checkForNewTasks, companionCode };
+  return { app, store, pipeline, settings, close, checkForNewTasks };
 }

@@ -1069,29 +1069,6 @@ img {
   }
 }
 
-.companion-modal {
-  z-index: 40;
-}
-
-.modal__box--companion {
-  width: min(520px, 100%);
-}
-
-.companion-modal__note {
-  margin: 18px 0 0;
-  color: $color-muted;
-  font-size: 12px;
-}
-
-.companion-trigger {
-  min-height: 34px;
-  padding: 7px 11px;
-}
-
-.compare__image-link {
-  display: block;
-}
-
 @media print {
 
   .layout__nav,

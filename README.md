@@ -1,6 +1,27 @@
 # TaskFixer
 
-A website that runs on your own computer. It reads your tasks, checks the problem on the website, shows you the fix, and changes nothing until you press **Approve**.
+TaskFixer has a browser app that runs at [website-xi-ochre-73.vercel.app](https://website-xi-ochre-73.vercel.app/) without installing or starting anything on your computer. It also has an optional Windows desktop app with additional local integrations.
+
+## Use TaskFixer in a browser
+
+1. Open the hosted website URL above.
+2. Choose **Add Folder** and grant the browser permission to read the project. The project stays in your browser; it is not uploaded to TaskFixer.
+3. To chat with Claude, connect an Anthropic API key. It is encrypted in an HttpOnly session cookie and API usage is billed separately by Anthropic.
+4. Review Claude's proposed changes and explicitly approve before applying. Backups and chat history are kept in that browser's local storage.
+
+Chrome and Edge support applying changes through the browser's folder permission. Other browsers can open a read-only folder upload and download proposed changes. The browser app does not offer the desktop app's ticket-platform integrations, Figma access, VS Code launching, terminal commands, or automated website screenshots.
+
+## Deploy the browser app to Vercel
+
+The Next.js browser app is in `website/`. In Vercel, import this repository and set **Root Directory** to `website`. `website/vercel.json` selects Next.js; the root desktop/Vite app must not be used as the hosted output.
+
+Add `SESSION_SECRET` in Vercel's Environment Variables for Production (and Preview if used). Use a securely generated random value of at least 32 bytes. The browser app needs this to encrypt visitors' Claude API-key cookies. Do not add a shared `ANTHROPIC_API_KEY`; each visitor supplies their own.
+
+The app's frontend and its Claude API route run on Vercel. Project files, edits, backups, and chat history remain in the visitor's browser, so no database or local companion server is required. After changing Root Directory or environment variables, redeploy the Vercel project.
+
+## Optional Windows desktop app
+
+The desktop app has features that a normal website cannot provide, including direct access to local browser profiles, ticket sites, Figma, VS Code, and terminal-based checks. To run it locally, follow the instructions below. This is optional and is not required for the browser app.
 
 ## Start (Windows)
 
@@ -97,30 +118,13 @@ Task text, screenshots, tracker page text, Figma data, chat messages and relevan
 
 Sign-in is done by the official Claude Code program. TaskFixer never receives your password or token. It runs Claude without your chats, memory or connectors. Your sign-in is for your own use; a version shared with other people would need API keys (https://code.claude.com/docs/en/legal-and-compliance).
 
-## Limits
+## Desktop app limits
 
-- Vercel can host the same TaskFixer interface, but it cannot host the Windows services. Run `start.bat` on the computer that has your projects, browser profiles, and Claude sign-in, then pair that computer with the hosted page.
 - It does not start your local development site and does not publish changes to a live site.
 - Interactive flows are not tested for you.
 - Screenshots inside collapsed ("show more") comments are not seen until the ticket shows them.
 - Verification reads pictures, the code and your scripts; it does not click through your site.
 - Script and path checks reduce risk; they are not a sandbox. Only add projects you trust.
-
-## Use the same UI from Vercel
-
-Vercel serves the same Vite interface as `start.bat`. Windows-only work still runs on your computer through a loopback-only companion; the hosted page does not receive your project files or Claude credentials directly.
-
-### Vercel project setup
-
-1. In Vercel, open **Settings > Build and Deployment** and set **Root Directory** to the repository root (`.`), not `website`.
-2. The root `vercel.json` runs `npm run build` and publishes `web/dist`. Redeploy after changing the Root Directory.
-3. Use the exact deployed origin in `TASKFIXER_WEB_ORIGIN` in your local `.env`. The default in `.env.example` is `https://website-xi-ochre-73.vercel.app`. If you use a custom domain, change it to that domain's origin (scheme and host only).
-4. On the computer that has your projects, start TaskFixer with `start.bat` and keep its window open. The window prints a one-time pairing code valid for 15 minutes.
-5. Open the Vercel page on that same computer, choose **Connect local app**, and enter the code. Your browser may ask permission for the site to connect to a local device; allow it for the configured TaskFixer site.
-
-Pairing is specific to the configured Vercel origin. The local service listens only on `127.0.0.1`; its API requires a random browser token and the one-time pairing code. Use the local page at `http://127.0.0.1:4317` as usual if you do not want to use Vercel.
-
-Vercel hosts only the UI. Do not configure a shared `ANTHROPIC_API_KEY`; Claude sign-in and project data remain on the computer running the companion.
 
 ## Where data lives
 

@@ -3,6 +3,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { fileURLToPath } from 'node:url';
 
 const SHOTS = process.env.SHOTS || 'test-results';
 const seen = [];
@@ -47,7 +48,8 @@ const fake = http.createServer((req, res) => {
 });
 
 await new Promise((r) => fake.listen(4555, r));
-const server = spawn('npx', ['next', 'start', '-p', '4556'], { env: { ...process.env, ANTHROPIC_BASE_URL: 'http://localhost:4555' }, detached: true, stdio: 'pipe' });
+const nextBin = fileURLToPath(new URL('../node_modules/next/dist/bin/next', import.meta.url));
+const server = spawn(process.execPath, [nextBin, 'start', '-p', '4556'], { env: { ...process.env, ANTHROPIC_BASE_URL: 'http://localhost:4555' }, stdio: 'pipe' });
 let serverLog = '';
 server.stdout.on('data', (d) => { serverLog += d; });
 server.stderr.on('data', (d) => { serverLog += d; });
@@ -170,7 +172,7 @@ try {
   await other.addInitScript(() => { delete window.showDirectoryPicker; });
   await other.goto(BASE);
   const [chooser] = await Promise.all([other.waitForEvent('filechooser'), other.getByRole('button', { name: 'Add Folder' }).click()]);
-  await chooser.setFiles(new URL('../lib', import.meta.url).pathname);
+  await chooser.setFiles(fileURLToPath(new URL('../lib/', import.meta.url)));
   await other.getByText('This browser can only read your folder').waitFor();
   await other.getByRole('button', { name: 'project', exact: true }).waitFor();
 
@@ -182,6 +184,6 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  process.kill(-server.pid);
+  server.kill();
   fake.close();
 }

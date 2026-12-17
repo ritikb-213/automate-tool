@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, Wrench } from 'lucide-react';
-import { getCompanionToken, isHostedApp, useApi } from './api.js';
+import { useApi } from './api.js';
 import SignIns from './pages/SignIns.jsx';
 import ClaudeButton from './components/ClaudeButton.jsx';
-import CompanionConnect from './components/CompanionConnect.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Projects from './pages/Projects.jsx';
 import Tasks from './pages/Tasks.jsx';
@@ -31,9 +30,7 @@ function useRoute() {
 export default function App() {
   const [page, id] = useRoute();
   const pageLabel = NAV.find(([path]) => path === page)?.[1] || 'Dashboard';
-  const hosted = isHostedApp();
   const [theme, setTheme] = useState(() => window.localStorage.getItem('taskfixer-theme') === 'dark' ? 'dark' : 'light');
-  const [companionOpen, setCompanionOpen] = useState(() => hosted && !getCompanionToken());
   // While a sign-in is under way the state is refreshed every second, so it shows as soon as it changes.
   const [fast, setFast] = useState(false);
   const { data: state, error, reload } = useApi('/state', fast ? 1000 : 10000);
@@ -69,17 +66,13 @@ export default function App() {
             {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
             <span>{theme === 'light' ? 'Dark mode' : 'Light mode'}</span>
           </button>
-          {hosted && <button type="button" className="button button--secondary companion-trigger" onClick={() => setCompanionOpen(true)}>
-            {getCompanionToken() ? 'Manage local app' : 'Connect local app'}
-          </button>}
           <ClaudeButton claude={state?.claude} reload={reload} />
         </header>
         <main className={`layout__main layout__main--${page || 'dashboard'}`}>
-          {error && <div className="notice notice--danger">{hosted ? 'Cannot reach the TaskFixer app on this computer. Keep its start window open and check the connection.' : 'Cannot reach TaskFixer. Is its window still open?'} ({error})</div>}
+          {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}
           {views[page] || <Dashboard {...shared} />}
         </main>
       </div>
-      {hosted && <CompanionConnect open={companionOpen} onClose={() => setCompanionOpen(false)} onConnected={() => window.location.reload()} />}
     </div>
   );
 }
