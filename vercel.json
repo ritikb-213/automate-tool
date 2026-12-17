@@ -3,6 +3,11 @@
   "outputDirectory": "web/dist",
   "redirects": [
     {
+      "source": "/",
+      "destination": "https://website-xi-ochre-73.vercel.app/",
+      "permanent": false
+    },
+    {
       "source": "/:path*",
       "destination": "https://website-xi-ochre-73.vercel.app/:path*",
       "permanent": false
