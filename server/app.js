@@ -84,7 +84,7 @@ export function createApp(config, overrides = {}) {
     const uNoteSignIn = (key, needsSignIn) => uSavePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (uPlatform(key).connected || uPlatform(key).expired) });
     const uPlatformFor = (url) => PLATFORMS.find((p) => { const home = uPlatform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
     const uRequireClaude = async () => {
-      if (!uSettings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
+      if (!allowRemote && !uSettings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
       const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
       if (!status.signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
     };
@@ -131,10 +131,10 @@ export function createApp(config, overrides = {}) {
 
   const claudeState = async () => {
     const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
-    return { ...status, connected: settings.read().claudeConnected && status.signedIn, provider: provider.name };
+    return { ...status, connected: (allowRemote || settings.read().claudeConnected) && status.signedIn, provider: provider.name };
   };
   const requireClaude = async () => {
-    if (!settings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
+    if (!allowRemote && !settings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
     if (!(await claudeState()).signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
   };
 
@@ -207,14 +207,6 @@ export function createApp(config, overrides = {}) {
     return next();
   });
   app.use(express.json({ limit: '50mb' }));
-
-  app.get('/download/windows', (_req, res) => {
-    const localZip = path.join(APP_ROOT, 'taskfixer-windows.zip');
-    if (fs.existsSync(localZip)) {
-      return res.download(localZip, 'TaskFixer-Windows.zip');
-    }
-    return res.redirect('https://github.com/ritikb-213/automate-tool/archive/refs/heads/main.zip');
-  });
 
   app.get('/api/auth/me', (req, res) => {
     if (!allowRemote) return res.json({ user: { id: 'local', username: 'local' }, authRequired: false });

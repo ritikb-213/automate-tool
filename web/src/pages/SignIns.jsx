@@ -31,6 +31,11 @@ export default function SignIns({ state, reload }) {
       <p className="muted">Separate sign-ins. Each is saved with your account, works for every project, and is asked again only if it expires or you log out.</p>
 
       <Step done={claude.connected} number={1} title="Claude">
+        {state.hosted ? (
+          claude.signedIn
+            ? <p>Claude is connected through this server. Nothing to sign in to.</p>
+            : <Notice tone="warn">Claude is not set up on this server yet: the ANTHROPIC_API_KEY setting is missing.</Notice>
+        ) : <>
         {!claude.installed && <Notice tone="warn">Claude Code is not installed. <a href="#/settings">See Settings</a> for the one-line install command.</Notice>}
         {claude.signedIn ? (
           <>
@@ -50,6 +55,7 @@ export default function SignIns({ state, reload }) {
         )}
         {waiting && !claude.signedIn && <Notice>Finish signing in on Claude’s page (“Continue with Google”). This screen updates by itself.</Notice>}
         <p className="muted">If Claude’s page opens already signed in to the wrong account, switch accounts on that page before you approve.</p>
+        </>}
       </Step>
 
       {platforms.map((p, i) => (

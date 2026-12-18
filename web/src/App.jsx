@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, Wrench } from 'lucide-react';
 import { api, useApi } from './api.js';
 import Auth from './pages/Auth.jsx';
-import Landing from './pages/Landing.jsx';
 import SignIns from './pages/SignIns.jsx';
 import ClaudeButton from './components/ClaudeButton.jsx';
 import Dashboard from './pages/Dashboard.jsx';
@@ -31,7 +30,6 @@ function useRoute() {
 
 export default function App() {
   const [auth, setAuth] = useState({ checked: false, authRequired: false, user: null });
-  const [showAuth, setShowAuth] = useState(false);
   useEffect(() => {
     fetch('/api/auth/me')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('auth check failed'))))
@@ -41,10 +39,9 @@ export default function App() {
 
   if (!auth.checked) return <div className="muted" style={{ padding: 48, textAlign: 'center' }}>Loading TaskFixer...</div>;
   if (auth.authRequired && !auth.user) {
-    if (!showAuth) return <Landing onSignIn={() => setShowAuth(true)} />;
     return <Auth onDone={(user) => setAuth({ checked: true, authRequired: true, user })} />;
   }
-  return <MainApp auth={auth} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); setAuth((a) => ({ ...a, user: null })); setShowAuth(false); }} />;
+  return <MainApp auth={auth} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); setAuth((a) => ({ ...a, user: null })); }} />;
 }
 
 function MainApp({ auth, onLogout }) {

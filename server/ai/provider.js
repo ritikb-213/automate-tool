@@ -120,7 +120,7 @@ function apiProvider(config) {
   return {
     name: 'Anthropic API',
     status: async () => ({ installed: true, signedIn: !!config.anthropicApiKey, method: process.env.HOST === '0.0.0.0' ? 'API key set on the server' : 'API key from .env' }),
-    async signIn() { throw new Error('AI_PROVIDER=api uses the key in .env; there is nothing to sign in to'); },
+    async signIn() { throw new Error(process.env.HOST === '0.0.0.0' ? 'The server has no ANTHROPIC_API_KEY set. Add it in the host\'s environment variables and redeploy.' : 'AI_PROVIDER=api uses the key in .env; there is nothing to sign in to'); },
     async signOut() {},
     async complete({ system, prompt, images = [] }) {
       if (!config.anthropicApiKey) throw new Error('ANTHROPIC_API_KEY is not set in .env');
