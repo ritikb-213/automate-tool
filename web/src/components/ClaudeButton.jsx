@@ -27,9 +27,11 @@ export default function ClaudeButton({ claude, reload }) {
   }, [waiting, reload]);
 
   if (!claude) return null;
-  // On the website the server's own key is used: nothing to connect, only a warning if the key is missing.
-  if (claude.provider === 'Anthropic API' && claude.method?.includes('server')) {
-    return claude.signedIn ? null : <span className="muted">Claude is not set up on this server yet (ANTHROPIC_API_KEY is missing).</span>;
+  // On the website Claude is signed in on the Sign-ins page, not from this button.
+  if (claude.mode) {
+    return claude.signedIn
+      ? <span className="claude"><span className="claude__dot" /><span className="claude__who">Claude connected{claude.email ? ` · ${claude.email}` : ''}</span></span>
+      : <a className="button button--primary" href="#/signins">Sign in with Claude</a>;
   }
   if (claude.connected) {
     return (

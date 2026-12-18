@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeFileAtomic } from './store.js';
 
-const DEFAULTS = { claudeConnected: false, autoCheck: false, autoAnalyze: false, autonomous: true, platforms: {} };
+const DEFAULTS = { claudeConnected: false, autoCheck: false, autoAnalyze: false, autonomous: true, aiMode: 'login', platforms: {} };
 
 /** Small settings file in the private data folder. */
 export function createSettings(dataDir) {

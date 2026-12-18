@@ -77,11 +77,12 @@ function cliProvider(config) {
   let checked = false;
   const configDir = path.join(config.dataDir, 'claude');
   fs.mkdirSync(configDir, { recursive: true });
-  const auth = createClaudeAuth(config.claudeCommand, { configDir });
+  const auth = createClaudeAuth(config.claudeCommand, { configDir, interactive: !!config.hosted });
   return {
     name: 'Claude Code',
     status: auth.status,
     signIn: auth.signIn,
+    submitCode: auth.submitCode,
     signOut: auth.signOut,
     async complete({ system, prompt, images = [] }) {
       const dir = makeWorkFolder();
@@ -149,3 +150,22 @@ export const createProvider = (config) => {
   const slot = limit(MAX_AT_ONCE);
   return { ...provider, complete: (request) => slot(() => provider.complete(request)) };
 };
+
+/**
+ * One AI provider per signed-in person on a server. Each person's Claude login is kept in their own folder.
+ * They choose between signing in with their own Claude account and, when the server has a key, using that key.
+ */
+export function createUserProvider(config, dataDir, readMode) {
+  const own = { ...config, dataDir };
+  const login = createProvider({ ...own, aiProvider: 'cli' });
+  const server = config.anthropicApiKey ? createProvider({ ...own, aiProvider: 'api' }) : null;
+  const pick = () => (readMode() === 'server' && server ? server : login);
+  return {
+    get name() { return pick().name; },
+    status: () => pick().status(),
+    signIn: (...args) => pick().signIn(...args),
+    submitCode: (code) => login.submitCode(code),
+    signOut: () => pick().signOut(),
+    complete: (request) => pick().complete(request),
+  };
+}

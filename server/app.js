@@ -10,7 +10,7 @@ import { createUserAuth } from './auth/users.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
 import { findBrowser } from './browser/normalWindow.js';
 import { openInVsCode, vsCodeCandidates } from './editor.js';
-import { createProvider, MODEL, EFFORT } from './ai/provider.js';
+import { createProvider, createUserProvider, MODEL, EFFORT } from './ai/provider.js';
 import { SYSTEM, CHAT, TICKET, TICKET_CHAT, wrap, parseJson } from './ai/prompts.js';
 import { parseFigmaUrl } from './figma/figma.js';
 import { createPipeline, touchedPaths } from './workflow/pipeline.js';
@@ -47,7 +47,15 @@ export function createApp(config, overrides = {}) {
   const reqStorage = new AsyncLocalStorage();
   const userContexts = new Map();
   const signInBrowser = overrides.signInBrowser || findBrowser();
-  const provider = overrides.provider || createProvider(config);
+  // Locally there is one Claude sign-in. On a server each person has their own, so the provider follows the request.
+  const localProvider = overrides.provider || (allowRemote ? null : createProvider(config));
+  const provider = new Proxy({}, {
+    get(_, prop) {
+      const target = localProvider || (reqStorage.getStore() || getUserContext('local')).provider;
+      const val = target[prop];
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
   const chooseFolder = overrides.pickFolder || pickFolder;
   const openEditor = overrides.openEditor || (allowRemote ? async () => {} : (folder) => openInVsCode(folder, { candidates: vsCodeCandidates({ ...process.env, VSCODE_PATH: config.vscodePath || process.env.VSCODE_PATH }) }));
 
@@ -83,15 +91,16 @@ export function createApp(config, overrides = {}) {
     const uSavePlatform = (key, changes) => uSettings.update({ platforms: { ...uSettings.read().platforms, [key]: { ...uSettings.read().platforms[key], ...changes } } });
     const uNoteSignIn = (key, needsSignIn) => uSavePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (uPlatform(key).connected || uPlatform(key).expired) });
     const uPlatformFor = (url) => PLATFORMS.find((p) => { const home = uPlatform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
+    const uProvider = localProvider || createUserProvider(config, dataDir, () => uSettings.read().aiMode || 'login');
     const uRequireClaude = async () => {
       if (!allowRemote && !uSettings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
-      const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
-      if (!status.signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
+      const status = (await uProvider.status?.()) ?? { installed: true, signedIn: true };
+      if (!status.signedIn) throw new Error(allowRemote ? 'Sign in with Claude first (Sign-ins page).' : 'Claude is signed out. Press Connect Claude again.');
     };
     const uPipeline = createPipeline({
       config: { ...config, dataDir },
       store: uStore,
-      provider,
+      provider: uProvider,
       requireClaude: uRequireClaude,
       openEditor,
       autonomous: () => uSettings.read().autonomous !== false,
@@ -107,7 +116,7 @@ export function createApp(config, overrides = {}) {
     });
     uPipeline.recover();
     uPipeline.removeLeftovers();
-    const ctx = { store: uStore, settings: uSettings, browser: uBrowser, trackers: uTrackers, spaces: uSpaces, pipeline: uPipeline };
+    const ctx = { store: uStore, settings: uSettings, browser: uBrowser, trackers: uTrackers, spaces: uSpaces, pipeline: uPipeline, provider: uProvider };
     userContexts.set(userId, ctx);
     return ctx;
   }
@@ -131,11 +140,11 @@ export function createApp(config, overrides = {}) {
 
   const claudeState = async () => {
     const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
-    return { ...status, connected: (allowRemote || settings.read().claudeConnected) && status.signedIn, provider: provider.name };
+    return { ...status, connected: (allowRemote || settings.read().claudeConnected) && status.signedIn, provider: provider.name, ...(allowRemote ? { mode: settings.read().aiMode || 'login', serverKey: !!config.anthropicApiKey } : {}) };
   };
   const requireClaude = async () => {
     if (!allowRemote && !settings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
-    if (!(await claudeState()).signedIn) throw new Error('Claude is signed out. Press Connect Claude again.');
+    if (!(await claudeState()).signedIn) throw new Error(allowRemote ? 'Sign in with Claude first (Sign-ins page).' : 'Claude is signed out. Press Connect Claude again.');
   };
 
   const mustGet = (kind, id) => {
@@ -293,8 +302,20 @@ export function createApp(config, overrides = {}) {
       settings.update({ claudeConnected: true });
       return { connected: true };
     }
-    await provider.signIn(String(req.body.email || '').trim());
-    return { waiting: true };
+    const started = await provider.signIn(String(req.body.email || '').trim());
+    return { waiting: true, url: started?.url || '' };
+  }));
+  // Server only: the code the person copied from Claude's sign-in page goes straight to Claude Code.
+  app.post('/api/claude/code', handle(async (req) => {
+    const status = await provider.submitCode(req.body.code);
+    if (status.signedIn) settings.update({ claudeConnected: true });
+    return { signedIn: status.signedIn };
+  }));
+  app.post('/api/claude/mode', handle((req) => {
+    const mode = req.body.mode;
+    if (!['login', 'server'].includes(mode)) throw new Error('Unknown choice');
+    if (mode === 'server' && !config.anthropicApiKey) throw new Error('This server has no shared Claude key');
+    settings.update({ aiMode: mode });
   }));
   app.post('/api/claude/disconnect', handle(() => { settings.update({ claudeConnected: false }); }));
   app.post('/api/claude/logout', handle(async (req) => {

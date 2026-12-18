@@ -55,16 +55,80 @@ export function openSignInWindow(command, { env, email = '' } = {}) {
   child.unref();
 }
 
-export function createClaudeAuth(command, { configDir, launch = openSignInWindow, pollMs = 3000, timeoutMs = 5 * 60_000 } = {}) {
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const LOGIN_URL = /https:\/\/[^\s"'<>)\]]+/;
+
+/**
+ * On a server there is no browser to open. Claude Code's own login is started with its input and output
+ * connected to us: we pass its sign-in address to the person and give it the code they paste back.
+ * The code goes straight to Claude Code and is never stored or logged.
+ */
+function createInteractiveLogin(command, env) {
+  let session = null;
+  const stop = () => { if (session) { clearTimeout(session.timer); session.child.kill(); session = null; } };
+
+  function start(email = '') {
+    if (/[&|<>^"%!\r\n]/.test(command)) throw new Error('CLAUDE_COMMAND contains characters that are not allowed');
+    stop();
+    const hint = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email) ? ['--email', email] : [];
+    const child = spawn(command, ['auth', 'login', ...hint], { cwd: os.tmpdir(), env: { ...env, BROWSER: 'true', NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const mine = { child, text: '', closed: false, timer: setTimeout(() => child.kill(), 10 * 60_000) };
+    session = mine;
+    const take = (d) => { mine.text = (mine.text + d).slice(-8000); };
+    child.stdout.on('data', take);
+    child.stderr.on('data', take);
+    child.stdin.on('error', () => {});
+    child.on('error', () => { mine.closed = true; mine.missing = true; });
+    child.on('close', () => { mine.closed = true; clearTimeout(mine.timer); });
+    return new Promise((resolve, reject) => {
+      const deadline = Date.now() + 30_000;
+      const look = () => {
+        const url = mine.text.replace(ANSI, '').match(LOGIN_URL)?.[0];
+        if (url) return resolve({ url });
+        if (mine.missing) return reject(new Error('Claude Code is not installed on this server.'));
+        if (mine.closed || Date.now() > deadline) { stop(); return reject(new Error('Claude Code did not give a sign-in address. Try again.')); }
+        return setTimeout(look, 150);
+      };
+      look();
+    });
+  }
+
+  /** Hands the pasted code to Claude Code and waits for it to finish. */
+  async function submit(code) {
+    const clean = String(code || '').trim();
+    if (!/^[\w#.~+/=-]{6,400}$/.test(clean)) throw new Error('That does not look like the code from Claude’s page. Copy it again.');
+    if (!session || session.closed) throw new Error('The sign-in expired. Press Sign in with Claude again.');
+    const mine = session;
+    mine.child.stdin.write(`${clean}\n`);
+    const deadline = Date.now() + 60_000;
+    while (!mine.closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+    if (session === mine) stop();
+  }
+  return { start, submit, stop };
+}
+
+export function createClaudeAuth(command, { configDir, launch = openSignInWindow, pollMs = 3000, timeoutMs = 5 * 60_000, interactive = false } = {}) {
   let waiting = null;
   const env = claudeEnv(configDir);
   const status = () => readStatus(command, env);
   const missing = () => new Error('Claude Code was not found. Install it, then try again.');
 
+  const remote = interactive ? createInteractiveLogin(command, env) : null;
+
   async function signIn(email) {
     const now = await status();
     if (!now.installed) throw missing();
-    if (!now.signedIn) launch(command, { env, email });
+    if (now.signedIn) return {};
+    if (remote) return remote.start(email);
+    launch(command, { env, email });
+    return {};
+  }
+
+  /** Server only: the code the person pasted from Claude's sign-in page. */
+  async function submitCode(code) {
+    if (!remote) throw new Error('This sign-in does not use a pasted code');
+    await remote.submit(code);
+    return status();
   }
 
   /** Ends TaskFixer's Claude sign-in, using Claude Code's own command. */
@@ -94,5 +158,5 @@ export function createClaudeAuth(command, { configDir, launch = openSignInWindow
     await waiting;
   }
 
-  return { status, signIn, signOut, ensureSignedIn };
+  return { status, signIn, submitCode, signOut, ensureSignedIn };
 }

@@ -7,6 +7,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
+RUN npm install -g @anthropic-ai/claude-code
+
 RUN npx playwright install --with-deps chromium
 
 COPY . .
