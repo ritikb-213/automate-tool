@@ -6,6 +6,7 @@ export default function Auth({ onDone }) {
   const [mode, setMode] = useState('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -18,7 +19,7 @@ export default function Auth({ onDone }) {
       const res = await fetch(`/api${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-taskfixer': '1' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, inviteCode }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Request failed');
@@ -46,6 +47,12 @@ export default function Auth({ onDone }) {
             <label className="field__label" htmlFor="auth-pass">Password</label>
             <input id="auth-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required />
           </div>
+          {mode === 'register' && (
+            <div className="field">
+              <label className="field__label" htmlFor="auth-invite">Invite code</label>
+              <input id="auth-invite" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" />
+            </div>
+          )}
           {error && <div className="notice notice--danger">{error}</div>}
           <div className="row row--spaced" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
             <button className="button button--primary" type="submit" disabled={busy}>

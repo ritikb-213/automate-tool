@@ -32,7 +32,7 @@ export function typedUrl(value) {
  * One private browser profile, shared by the screen shown inside the app and by the automatic
  * screenshots, so a site you sign in to inside the app stays signed in for inspection.
  */
-export function createBrowser(dataDir, { profileName = 'browser-profile', headless = true, executablePath = process.env.TASKFIXER_CHROMIUM, signIn } = {}) {
+export function createBrowser(dataDir, { profileName = 'browser-profile', headless = true, executablePath = process.env.TASKFIXER_CHROMIUM, signIn, remoteSignIn = false } = {}) {
   const profile = path.join(dataDir, profileName);
   let opening = null;
   // A profile you sign in to in a normal window is read back with the same browser program, which
@@ -41,6 +41,8 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     headless, acceptDownloads: false, viewport: LIVE.desktop,
     ...(signIn?.channel ? { channel: signIn.channel } : { executablePath: signIn?.executablePath || executablePath }),
     ...(signIn ? { args: [KEEP_SESSION], ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'] } : {}),
+    // A container runs as root, which Chromium refuses without these.
+    ...(!signIn && process.env.HOST === '0.0.0.0' ? { args: ['--no-sandbox', '--disable-dev-shm-usage'] } : {}),
   });
   const getContext = () => {
     opening ??= launch().then((context) => {
@@ -236,6 +238,15 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     /** Opens the website's real sign-in page in a normal window; resolves when you close it. */
     openSignIn(url, signal, onOpen) {
       const target = assertWebUrl(url);
+      if (remoteSignIn) {
+        // On a server there is no window to open: the login page is shown on the app's own browser screen,
+        // and this waits until "I've signed in" (or the time limit) ends it. The same profile keeps the sign-in.
+        return exclusive(async () => {
+          onOpen?.();
+          await live.open(target);
+          if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        });
+      }
       return exclusive(async () => {
         if (!signIn) throw new Error('Install Google Chrome or Microsoft Edge, then try again.');
         // Only one program can use a profile at a time.

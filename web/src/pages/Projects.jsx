@@ -6,13 +6,15 @@ import { Action, Card } from '../components/ui.jsx';
 import AddProject from '../components/AddProject.jsx';
 import FileExplorer from '../components/FileExplorer.jsx';
 
-function Project({ project, reload }) {
+function Project({ project, reload, hosted }) {
   const [url, setUrl] = useState(project.devUrl);
   const [files, setFiles] = useState(false);
   return (
     <Card title={project.name} actions={(
       <span className="row">
-        <Action variant="secondary" onClick={() => api(`/projects/${project.id}/open`, {})}>Open in VS Code</Action>
+        {hosted
+          ? <a className="button button--secondary" href={`/api/projects/${project.id}/patch`}>Download changes (.patch)</a>
+          : <Action variant="secondary" onClick={() => api(`/projects/${project.id}/open`, {})}>Open in VS Code</Action>}
         <button type="button" className="button button--secondary" onClick={() => setFiles((f) => !f)}>{files ? 'Hide files' : 'Show files'}</button>
         <Action
           variant="secondary" icon={Trash2}
@@ -33,11 +35,12 @@ function Project({ project, reload }) {
 
 export default function Projects() {
   const { data, reload } = useApi('/projects');
+  const { data: state } = useApi('/state');
   return (
     <>
       <h1 className="page-title">Projects</h1>
       <Card title="Add a project"><AddProject onAdded={reload} /></Card>
-      {data?.map((p) => <Project key={`${p.id}-${p.devUrl}`} project={p} reload={reload} />)}
+      {data?.map((p) => <Project key={`${p.id}-${p.devUrl}`} project={p} reload={reload} hosted={!!state?.hosted} />)}
     </>
   );
 }

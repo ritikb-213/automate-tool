@@ -30,16 +30,35 @@ export function desktopDir(env = process.env, home = os.homedir()) {
   return found || path.join(home, 'Desktop');
 }
 
+/** True on a hosted server (the Docker image sets HOST=0.0.0.0): settings come from the host's environment variables. */
+export const isHosted = (env = process.env) => env.HOST === '0.0.0.0';
+
+const HOSTED_KEYS = ['AI_PROVIDER', 'ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS'];
+// Secrets are taken out of process.env once read, so commands run for a project (npm, git, node) never inherit them.
+const SECRET_KEYS = ['ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE'];
+
 export function loadConfig(overrides = {}) {
-  const env = { ...readEnvFile(path.join(APP_ROOT, '.env')), ...overrides };
+  const hosted = isHosted();
+  const fromHost = {};
+  if (hosted) {
+    for (const k of HOSTED_KEYS) if (process.env[k]) fromHost[k] = process.env[k];
+    for (const k of SECRET_KEYS) delete process.env[k];
+  }
+  const env = { ...fromHost, ...readEnvFile(path.join(APP_ROOT, '.env')), ...overrides };
   const dataDir = path.resolve(env.TASKFIXER_DATA_DIR || defaultDataDir());
   return {
     // A separate data folder (as the tests use) keeps its backups with it.
-    backupDir: path.resolve(env.TASKFIXER_BACKUP_DIR || (env.TASKFIXER_DATA_DIR ? path.join(dataDir, 'backups') : path.join(desktopDir(), 'TaskFixer Backups'))),
+    backupDir: path.resolve(env.TASKFIXER_BACKUP_DIR || (env.TASKFIXER_DATA_DIR || hosted ? path.join(dataDir, 'backups') : path.join(desktopDir(), 'TaskFixer Backups'))),
     port: Number(env.PORT) || 4317,
     vscodePath: env.VSCODE_PATH || '',
     dataDir,
-    aiProvider: env.AI_PROVIDER === 'api' ? 'api' : 'cli',
+    // A server has no Claude Code sign-in to use, so it defaults to the Anthropic API.
+    aiProvider: (env.AI_PROVIDER || (hosted ? 'api' : 'cli')) === 'api' ? 'api' : 'cli',
+    hosted,
+    projectsDir: path.resolve(env.TASKFIXER_PROJECTS_DIR || path.join(dataDir, '..', 'projects')),
+    sessionSecret: env.SESSION_SECRET || '',
+    signupCode: env.SIGNUP_CODE || '',
+    allowedOrigins: String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean),
     // The model is fixed to Sonnet 5.5; a different AI_MODEL in .env is reported on the Settings page, not used.
     aiModel: env.AI_MODEL || 'claude-sonnet-5-5',
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',

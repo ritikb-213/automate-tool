@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { ExternalLink, UserRoundPlus } from 'lucide-react';
 import { api } from '../api.js';
 import { Action, CONNECTION, Field, Notice } from './ui.jsx';
+import BrowserView from './BrowserView.jsx';
 
 /** Login, Use Another Account and Log out for one platform. Its own login page opens in a separate window. */
-export default function PlatformLogin({ platform, reload }) {
+export default function PlatformLogin({ platform, reload, hosted = false }) {
   const { key, name, url, connected, signingIn, error, status } = platform;
   const [typed, setTyped] = useState(null);
   const address = typed ?? url;
@@ -31,10 +32,15 @@ export default function PlatformLogin({ platform, reload }) {
       </div>
       {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: address })}>Check connection</Action>}
       {status === 'authenticating' && (
-        <Notice>
-          A normal browser window opened. Sign in to {name} there, then close that window.
-          <div className="row row--spaced"><Action onClick={() => run('check', { url: address })}>I’ve signed in, check now</Action></div>
-        </Notice>
+        <>
+          <Notice>
+            {hosted
+              ? `Sign in to ${name} on the screen below (click and type on it like a normal page), then press the button.`
+              : `A normal browser window opened. Sign in to ${name} there, then close that window.`}
+            <div className="row row--spaced"><Action onClick={() => run('check', { url: address })}>I’ve signed in, check now</Action></div>
+          </Notice>
+          {hosted && <BrowserView space={key} home={address} />}
+        </>
       )}
       {(status === 'connecting' || status === 'reconnecting') && <Notice>{status === 'reconnecting' ? 'Opening the login page again…' : `Checking the ${name} connection…`}</Notice>}
       {status === 'expired' && !error && <Notice tone="warn">Your {name} sign-in has expired. Log in again.</Notice>}

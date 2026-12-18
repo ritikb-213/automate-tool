@@ -1,10 +1,53 @@
 import { useState } from 'react';
 import { FolderPlus } from 'lucide-react';
-import { api } from '../api.js';
+import { api, useApi } from '../api.js';
 import { Action, Field } from './ui.jsx';
 
 /** The folder is chosen in the computer's own folder window; there is no path to type. */
 export default function AddProject({ onAdded }) {
+  const { data: state } = useApi('/state');
+  if (state?.hosted) return <AddFromGit onAdded={onAdded} />;
+  return <AddFromFolder onAdded={onAdded} />;
+}
+
+/** On the website there is no folder window: the project is copied from a public Git repository. */
+function AddFromGit({ onAdded }) {
+  const [url, setUrl] = useState('');
+  const [branch, setBranch] = useState('');
+  const [name, setName] = useState('');
+  const [devUrl, setDevUrl] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="add-project">
+      <Field label="Repository address" hint="A public repository, for example https://github.com/owner/repo. TaskFixer never pushes; you download the changes as a patch.">
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo" />
+      </Field>
+      <Field label="Branch (optional)"><input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" /></Field>
+      <Field label="Project name (optional)"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <Field label="Website address" hint="The live page this project builds, used for screenshots.">
+        <input value={devUrl} onChange={(e) => setDevUrl(e.target.value)} placeholder="https://example.com" />
+      </Field>
+      <label className="check"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> I allow task text, screenshots and relevant code from this project to be sent to Claude. Password and key files are never sent.</label>
+      <div className="row">
+        <Action disabled={!consent || !url.trim() || busy} onClick={async () => {
+          setBusy(true);
+          try {
+            let site = devUrl.trim();
+            if (site && !/^https?:\/\//i.test(site)) site = `https://${site}`;
+            const project = await api('/projects/git', { url, branch, name, devUrl: site, aiConsent: consent });
+            setUrl(''); setBranch(''); setName(''); setDevUrl(''); setConsent(false);
+            await onAdded?.(project);
+          } finally {
+            setBusy(false);
+          }
+        }}>{busy ? 'Copying the repository…' : 'Add project'}</Action>
+      </div>
+    </div>
+  );
+}
+
+function AddFromFolder({ onAdded }) {
   const [folder, setFolder] = useState('');
   const [name, setName] = useState('');
   const [devUrl, setDevUrl] = useState('');

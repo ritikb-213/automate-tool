@@ -17,8 +17,8 @@ function writeJson(file, data) {
   fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
 }
 
-function getSecret(dataDir) {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+function getSecret(dataDir, given) {
+  if (given || process.env.SESSION_SECRET) return given || process.env.SESSION_SECRET;
   const secretFile = path.join(dataDir, '.session-secret');
   try {
     const existing = fs.readFileSync(secretFile, 'utf8').trim();
@@ -48,16 +48,17 @@ function parseCookies(header = '') {
   return out;
 }
 
-export function createUserAuth(dataDir) {
+export function createUserAuth(dataDir, { secret: givenSecret = '', signupCode = '' } = {}) {
   const usersFile = path.join(dataDir, 'users.json');
-  const secret = getSecret(dataDir);
+  const secret = getSecret(dataDir, givenSecret);
 
   function loadUsers() {
     const list = readJson(usersFile, []);
     return Array.isArray(list) ? list : [];
   }
 
-  function register(username, password) {
+  function register(username, password, inviteCode) {
+    if (signupCode && String(inviteCode || '').trim() !== signupCode) throw new Error('A valid invite code is required to create an account');
     const clean = String(username || '').trim().toLowerCase();
     if (!/^[a-z0-9._-]{3,32}$/.test(clean)) {
       throw new Error('Username must be 3-32 characters (letters, numbers, ., _, -)');
@@ -135,5 +136,5 @@ export function createUserAuth(dataDir) {
     res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
   }
 
-  return { register, verify, readSession, setCookie, clearCookie };
+  return { inviteRequired: !!signupCode, register, verify, readSession, setCookie, clearCookie };
 }

@@ -1,0 +1,33 @@
+# Render Blueprint: runs the full TaskFixer server (Node, Git, Playwright Chromium) from the Dockerfile.
+services:
+  - type: web
+    name: taskfixer
+    runtime: docker
+    plan: standard            # Chromium needs more memory than the smallest plan
+    healthCheckPath: /api/auth/me
+    autoDeploy: true
+    disk:
+      name: taskfixer-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: AI_PROVIDER
+        value: api
+      - key: TASKFIXER_DATA_DIR
+        value: /data/state
+      - key: TASKFIXER_BACKUP_DIR
+        value: /data/backups
+      - key: TASKFIXER_PROJECTS_DIR
+        value: /data/projects
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ANTHROPIC_API_KEY
+        sync: false            # paste in the Render dashboard; never commit it
+      - key: SIGNUP_CODE
+        sync: false            # the invite code people need to create an account
+      - key: FIGMA_TOKEN
+        sync: false            # optional, read-only
+      - key: ALLOWED_ORIGINS
+        sync: false            # optional: your Vercel address, e.g. https://taskfixer.vercel.app

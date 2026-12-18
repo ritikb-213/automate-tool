@@ -119,7 +119,7 @@ function apiProvider(config) {
   const types = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
   return {
     name: 'Anthropic API',
-    status: async () => ({ installed: true, signedIn: !!config.anthropicApiKey, method: 'API key from .env' }),
+    status: async () => ({ installed: true, signedIn: !!config.anthropicApiKey, method: process.env.HOST === '0.0.0.0' ? 'API key set on the server' : 'API key from .env' }),
     async signIn() { throw new Error('AI_PROVIDER=api uses the key in .env; there is nothing to sign in to'); },
     async signOut() {},
     async complete({ system, prompt, images = [] }) {

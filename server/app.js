@@ -17,7 +17,7 @@ import { createPipeline, touchedPaths } from './workflow/pipeline.js';
 import { extractTasks } from './platforms/extract.js';
 import { PLATFORMS, platformName } from './platforms/platforms.js';
 import { saveForSharing, checkSharedLink, reportMarkdown, projectReport } from './reports.js';
-import { resolveInside, assertProjectRoot, normalizeRel } from './safety/pathGuard.js';
+import { resolveInside, assertProjectRoot, normalizeRel, isInside } from './safety/pathGuard.js';
 import { redact, isSecretPath } from './safety/protected.js';
 import { listScripts } from './safety/commands.js';
 import { analyzeProject } from './project/analyzer.js';
@@ -42,13 +42,14 @@ function pickFolder() {
 export function createApp(config, overrides = {}) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   const allowRemote = process.env.HOST === '0.0.0.0';
-  const userAuth = createUserAuth(config.dataDir);
+  const hosted = allowRemote;
+  const userAuth = createUserAuth(config.dataDir, { secret: config.sessionSecret, signupCode: config.signupCode });
   const reqStorage = new AsyncLocalStorage();
   const userContexts = new Map();
   const signInBrowser = overrides.signInBrowser || findBrowser();
   const provider = overrides.provider || createProvider(config);
   const chooseFolder = overrides.pickFolder || pickFolder;
-  const openEditor = overrides.openEditor || ((folder) => openInVsCode(folder, { candidates: vsCodeCandidates({ ...process.env, VSCODE_PATH: config.vscodePath || process.env.VSCODE_PATH }) }));
+  const openEditor = overrides.openEditor || (allowRemote ? async () => {} : (folder) => openInVsCode(folder, { candidates: vsCodeCandidates({ ...process.env, VSCODE_PATH: config.vscodePath || process.env.VSCODE_PATH }) }));
 
   const proxyFor = (key) => new Proxy({}, {
     get(_, prop) {
@@ -71,7 +72,7 @@ export function createApp(config, overrides = {}) {
     const uStore = createStore(dataDir);
     const uSettings = createSettings(dataDir);
     const uBrowser = createBrowser(dataDir);
-    const uTrackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(dataDir, { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
+    const uTrackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(dataDir, allowRemote ? { profileName: `platform-${p.key}`, remoteSignIn: true } : { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
     const uSpaces = { site: uBrowser, ...uTrackers };
     const uPlatform = (key) => {
       const known = PLATFORMS.find((p) => p.key === key);
@@ -189,6 +190,7 @@ export function createApp(config, overrides = {}) {
   setTimeout(() => { try { pipeline.selfCheck(); } catch { /* the next round tries again */ } }, 8_000).unref();
 
   const app = express();
+  if (allowRemote) app.set('trust proxy', 1);
   // Local only: refuse other host names (DNS rebinding) and requests made by other websites.
   app.use((req, res, next) => {
     const allowRemote = process.env.HOST === '0.0.0.0';
@@ -196,7 +198,7 @@ export function createApp(config, overrides = {}) {
     const origin = req.headers.origin;
     const badHost = !allowRemote && !['localhost', '127.0.0.1'].includes(host);
     const badOrigin = origin && (allowRemote
-      ? origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}`
+      ? origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}` && !config.allowedOrigins.includes(origin)
       : !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin));
     if (badHost || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
       return res.status(403).json({ error: 'Request refused' });
@@ -217,12 +219,12 @@ export function createApp(config, overrides = {}) {
   app.get('/api/auth/me', (req, res) => {
     if (!allowRemote) return res.json({ user: { id: 'local', username: 'local' }, authRequired: false });
     const user = userAuth.readSession(req);
-    return res.json({ user, authRequired: true });
+    return res.json({ user, authRequired: true, inviteRequired: userAuth.inviteRequired });
   });
 
   app.post('/api/auth/register', (req, res) => {
     try {
-      const user = userAuth.register(req.body?.username, req.body?.password);
+      const user = userAuth.register(req.body?.username, req.body?.password, req.body?.inviteCode);
       userAuth.setCookie(res, user, req);
       return res.json({ user });
     } catch (err) {
@@ -279,7 +281,7 @@ export function createApp(config, overrides = {}) {
         return { ...saved, signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
-      newTasks: found.filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
+      hosted, newTasks: found.filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
     };
   }));
   app.post('/api/settings', handle((req) => {
@@ -399,9 +401,60 @@ export function createApp(config, overrides = {}) {
 
   // Projects
   app.get('/api/projects', handle(() => store.list('projects').map(projectView)));
-  app.post('/api/pick-folder', handle(async () => ({ folder: await chooseFolder() })));
+  app.post('/api/pick-folder', handle(async () => {
+    if (hosted) throw new Error('This server has no folder window. Add the project from its Git repository address instead.');
+    return { folder: await chooseFolder() };
+  }));
+  // On a server, a project can only live in the signed-in user's own projects folder, never at an arbitrary path.
+  const userProjects = (req) => path.join(config.projectsDir, userAuth.readSession(req).id);
+  const run = (command, args, options = {}) => new Promise((resolve, reject) => {
+    const child = spawn(command, args, { ...options, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: '0' } });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error('The Git download took too long and was stopped')); }, 180_000);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); reject(new Error(e.code === 'ENOENT' ? 'Git is not installed on this server' : e.message)); });
+    child.on('close', (code) => { clearTimeout(timer); return code === 0 ? resolve(out) : reject(new Error(err.trim().split('\n').pop() || `Git failed (${code})`)); });
+  });
+  const REPO_URL = /^https:\/\/(github\.com|gitlab\.com|bitbucket\.org)\/[\w.-]+\/[\w.-]+?(\.git)?\/?$/;
+  // Hosted projects come from a public Git repository. TaskFixer never pushes; the changes are downloaded as a patch.
+  app.post('/api/projects/git', handle(async (req) => {
+    if (!hosted) throw new Error('Choose a folder instead');
+    const url = String(req.body.url || '').trim();
+    if (!REPO_URL.test(url)) throw new Error('Enter a public repository address such as https://github.com/owner/repo');
+    const id = newId();
+    const dest = path.join(userProjects(req), id);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    try {
+      const branch = String(req.body.branch || '').trim();
+      if (branch && !/^[\w./-]{1,100}$/.test(branch)) throw new Error('That branch name is not valid');
+      await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never', 'clone', '--depth', '1', '--no-tags', '--single-branch', ...(branch ? ['--branch', branch] : []), '--', url, dest]);
+      const name = String(req.body.name || '').trim() || url.replace(/\.git$/, '').split('/').pop();
+      const project = pipeline.addProject({ name, folder: dest, devUrl: req.body.devUrl, aiConsent: req.body.aiConsent });
+      return projectView(project);
+    } catch (err) {
+      fs.rmSync(dest, { recursive: true, force: true });
+      throw err;
+    }
+  }));
+  // The changes made to a hosted project, as a patch to apply to the repository (git apply).
+  app.get('/api/projects/:id/patch', async (req, res) => {
+    try {
+      const project = mustGet('projects', req.params.id);
+      const root = assertProjectRoot(project.folder, config.dataDir, config.backupDir);
+      await run('git', ['add', '-A', '-N'], { cwd: root });
+      const patch = await run('git', ['diff', '--no-color', '--binary'], { cwd: root });
+      res.set({ 'Content-Type': 'text/x-diff; charset=utf-8', 'Content-Disposition': `attachment; filename="${project.name.replace(/[^\w.-]+/g, '_')}.patch"` }).send(patch);
+    } catch (err) {
+      res.status(400).json({ error: redact(err.message) });
+    }
+  });
   const openProject = (project) => openEditor(assertProjectRoot(project.folder, config.dataDir, config.backupDir));
   app.post('/api/projects', handle(async (req) => {
+    if (hosted && !(typeof req.body.folder === 'string' && isInside(userProjects(req), path.resolve(req.body.folder)))) {
+      throw new Error('Add the project from its Git repository address.');
+    }
     const project = pipeline.addProject(req.body);
     // A missing VS Code must not stop the folder from being added.
     const editorError = await openProject(project).then(() => '', (err) => err.message);

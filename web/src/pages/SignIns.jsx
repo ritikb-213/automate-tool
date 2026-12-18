@@ -28,7 +28,7 @@ export default function SignIns({ state, reload }) {
   return (
     <>
       <h1 className="page-title">Sign-ins</h1>
-      <p className="muted">Separate sign-ins. Each is saved on this computer, works for every project, and is asked again only if it expires or you log out.</p>
+      <p className="muted">Separate sign-ins. Each is saved with your account, works for every project, and is asked again only if it expires or you log out.</p>
 
       <Step done={claude.connected} number={1} title="Claude">
         {!claude.installed && <Notice tone="warn">Claude Code is not installed. <a href="#/settings">See Settings</a> for the one-line install command.</Notice>}
@@ -37,7 +37,7 @@ export default function SignIns({ state, reload }) {
             <p>Claude account: <strong>{claude.email || claude.method}</strong></p>
             <div className="row">
               {!claude.connected && <Action onClick={connectClaude}>Use this account</Action>}
-              <Action variant="secondary" confirm="Log TaskFixer out of this Claude account and sign in with another?" onClick={switchClaude}>Use a different account</Action>
+              {!state.hosted && <Action variant="secondary" confirm="Log TaskFixer out of this Claude account and sign in with another?" onClick={switchClaude}>Use a different account</Action>}
             </div>
           </>
         ) : (
@@ -54,7 +54,7 @@ export default function SignIns({ state, reload }) {
 
       {platforms.map((p, i) => (
         <Step key={p.key} done={p.connected} number={i + 2} title={p.name} status={p.status}>
-          <PlatformLogin platform={p} reload={reload} />
+          <PlatformLogin platform={p} reload={reload} hosted={!!state.hosted} />
         </Step>
       ))}
     </>
