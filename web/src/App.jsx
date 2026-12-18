@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound, Wrench } from 'lucide-react';
+import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
+import Logo from './components/Logo.jsx';
 import { api, useApi } from './api.js';
 import Auth from './pages/Auth.jsx';
 import Account from './pages/Account.jsx';
@@ -18,6 +19,7 @@ const NAV = [
   ['', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderOpen], ['tasks', 'Tickets', ClipboardList],
   ['chat', 'Claude Chat', MessageSquare], ['inspect', 'Website Inspection', Globe], ['reports', 'Reports', FileCheck2], ['signins', 'Sign-ins', KeyRound], ['settings', 'Settings', Cog],
 ];
+const NAV_GROUPS = [['Workspace', ['', 'projects', 'tasks', 'chat']], ['Review', ['inspect', 'reports']], ['Setup', ['signins', 'settings', 'account']]];
 const ACCOUNT_NAV = ['account', 'Account', UserRound];
 
 function useRoute() {
@@ -67,30 +69,37 @@ function MainApp({ auth, onLogout, refreshProfile }) {
   return (
     <div className="layout">
       <nav className="layout__nav">
-        <span className="layout__brand"><Wrench size={18} /> TaskFixer</span>
-        {[...NAV, ...(auth?.authRequired ? [ACCOUNT_NAV] : [])].map(([path, label, Icon]) => (
-          <a key={path} aria-label={label} title={label} href={`#/${path}`} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
-            <Icon size={16} /> <span>{label}</span>
-            {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
-          </a>
+        <a className="layout__brand" href="#/" aria-label="TaskFixer home"><Logo size={32} className="logo--nav" /></a>
+        {NAV_GROUPS.map(([group, paths]) => (
+          <div key={group} className="layout__group">
+            <span className="layout__label">{group}</span>
+            {[...NAV, ACCOUNT_NAV].filter(([path]) => paths.includes(path) && (path !== 'account' || auth?.authRequired)).map(([path, label, Icon]) => (
+              <a key={path} aria-label={label} title={label} href={`#/${path}`} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
+                <Icon size={17} strokeWidth={1.9} /> <span>{label}</span>
+                {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
+              </a>
+            ))}
+          </div>
         ))}
         <span className="layout__note">Nothing is changed, uploaded or published without your approval.</span>
       </nav>
       <div className="layout__body">
         <header className="layout__top">
-          {auth?.authRequired && auth?.user && (
-            <div className="row" style={{ marginRight: 'auto' }}>
-              <a className="usermenu" href="#/account" title="Your account"><span className="usermenu__avatar" aria-hidden="true">{(auth.user.name || auth.user.email || auth.user.username || '?').trim()[0].toUpperCase()}</span><span className="usermenu__name">{auth.user.name || auth.user.email || auth.user.username}</span></a>
-              <button type="button" className="icon-button" title="Log out" onClick={onLogout}><LogOut size={16} /></button>
-            </div>
-          )}
-          <div className="layout__context"><strong>TaskFixer</strong>{pageLabel !== 'Dashboard' ? ` / ${pageLabel}` : ''}</div>
-          <button type="button" className="theme-toggle" onClick={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
-            aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>
-            {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-            <span>{theme === 'light' ? 'Dark mode' : 'Light mode'}</span>
-          </button>
-          <ClaudeButton claude={state?.claude} reload={reload} />
+          <div className="layout__context"><strong>TaskFixer</strong>{pageLabel !== 'Dashboard' ? <><span className="layout__sep">/</span><span className="layout__page">{pageLabel}</span></> : null}</div>
+          <div className="layout__actions">
+            <button type="button" className="theme-toggle" onClick={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
+              aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>
+              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+              <span>{theme === 'light' ? 'Dark' : 'Light'}</span>
+            </button>
+            <ClaudeButton claude={state?.claude} reload={reload} />
+            {auth?.authRequired && auth?.user && (
+              <>
+                <a className="usermenu" href="#/account" title="Your account"><span className="usermenu__avatar" aria-hidden="true">{(auth.user.name || auth.user.email || auth.user.username || '?').trim()[0].toUpperCase()}</span><span className="usermenu__name">{auth.user.name || auth.user.email || auth.user.username}</span></a>
+                <button type="button" className="icon-button" title="Log out" aria-label="Log out" onClick={onLogout}><LogOut size={16} /></button>
+              </>
+            )}
+          </div>
         </header>
         <main className={`layout__main layout__main--${page || 'dashboard'}`}>
           {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}

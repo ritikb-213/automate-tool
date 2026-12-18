@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, MailCheck, ShieldCheck, Undo2, Wrench, Zap } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, MailCheck, ShieldCheck, Undo2, Zap } from 'lucide-react';
+import Logo from '../components/Logo.jsx';
 import { api } from '../api.js';
 
 const GoogleLogo = () => (
@@ -189,7 +190,7 @@ export default function Auth({ onDone, config = {} }) {
   return (
     <div className="auth">
       <aside className="auth__brand">
-        <span className="auth__logo"><Wrench size={20} /> TaskFixer</span>
+        <span className="auth__logo"><Logo size={38} className="logo--light" /></span>
         <h1>Turn client feedback into fixes.</h1>
         <p>Bring a ticket, pick a project, and review every change before it is made.</p>
         <ul>
