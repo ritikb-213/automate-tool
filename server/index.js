@@ -11,6 +11,7 @@ app.listen(config.port, host, () => {
   console.log(`TaskFixer is running at ${url}`);
   console.log(`Backups: ${config.backupDir}`);
   console.log(`History: ${config.dataDir}`);
+  if (config.hosted) console.log(`Hosted mode. AI provider: ${config.aiProvider}. ANTHROPIC_API_KEY: ${config.anthropicApiKey ? 'set' : 'MISSING'}. Invite code: ${config.signupCode ? 'set' : 'not set (anyone can sign up)'}.`);
   if (process.argv.includes('--open')) {
     const [command, args] = process.platform === 'win32' ? ['explorer.exe', [url]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
     spawn(command, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();

@@ -41,7 +41,11 @@ export function loadConfig(overrides = {}) {
   const hosted = isHosted();
   const fromHost = {};
   if (hosted) {
-    for (const k of HOSTED_KEYS) if (process.env[k]) fromHost[k] = process.env[k];
+    for (const k of HOSTED_KEYS) {
+      // Hosts sometimes keep stray spaces or quotes around a pasted value.
+      const value = String(process.env[k] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+      if (value) fromHost[k] = value;
+    }
     for (const k of SECRET_KEYS) delete process.env[k];
   }
   const env = { ...fromHost, ...readEnvFile(path.join(APP_ROOT, '.env')), ...overrides };
