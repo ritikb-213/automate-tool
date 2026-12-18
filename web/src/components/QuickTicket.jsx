@@ -120,7 +120,7 @@ export default function QuickTicket({ projects, platforms, reload, reloadState, 
     <Card title={many ? 'Fix client tickets' : 'Fix a client ticket'}>
       {!projects.length ? (
         <>
-          <p className="muted">First add your project folder.</p>
+          <p className="muted">First add your project.</p>
           <AddProject onAdded={reload} />
         </>
       ) : (

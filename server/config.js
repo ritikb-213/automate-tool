@@ -33,9 +33,9 @@ export function desktopDir(env = process.env, home = os.homedir()) {
 /** True on a hosted server (the Docker image sets HOST=0.0.0.0): settings come from the host's environment variables. */
 export const isHosted = (env = process.env) => env.HOST === '0.0.0.0';
 
-const HOSTED_KEYS = ['AI_PROVIDER', 'ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS'];
+const HOSTED_KEYS = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS'];
 // Secrets are taken out of process.env once read, so commands run for a project (npm, git, node) never inherit them.
-const SECRET_KEYS = ['ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE'];
+const SECRET_KEYS = ['GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE'];
 
 export function loadConfig(overrides = {}) {
   const hosted = isHosted();
@@ -61,6 +61,12 @@ export function loadConfig(overrides = {}) {
     hosted,
     projectsDir: path.resolve(env.TASKFIXER_PROJECTS_DIR || path.join(dataDir, '..', 'projects')),
     sessionSecret: env.SESSION_SECRET || '',
+    publicUrl: String(env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, ''),
+    googleClientId: env.GOOGLE_CLIENT_ID || '',
+    googleClientSecret: env.GOOGLE_CLIENT_SECRET || '',
+    resendApiKey: env.RESEND_API_KEY || '',
+    mailFrom: env.MAIL_FROM || '',
+    trustProxyHops: Math.max(1, Number(env.TRUST_PROXY_HOPS) || 1),
     signupCode: env.SIGNUP_CODE || '',
     allowedOrigins: String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean),
     // The model is fixed to Sonnet 5.5; a different AI_MODEL in .env is reported on the Settings page, not used.

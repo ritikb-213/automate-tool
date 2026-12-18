@@ -31,3 +31,13 @@ services:
         sync: false            # optional, read-only
       - key: ALLOWED_ORIGINS
         sync: false            # optional: your Vercel address, e.g. https://taskfixer.vercel.app
+      - key: PUBLIC_URL
+        sync: false            # the address people open, e.g. https://taskfixer.onrender.com (used in emailed links and Google sign-in)
+      - key: GOOGLE_CLIENT_ID
+        sync: false            # optional: turns on "Continue with Google"
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false            # optional: keep in the Render dashboard only
+      - key: RESEND_API_KEY
+        sync: false            # optional: turns on confirmation and reset emails
+      - key: MAIL_FROM
+        sync: false            # optional: e.g. TaskFixer <noreply@yourdomain.com>

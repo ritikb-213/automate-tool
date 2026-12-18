@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, Wrench } from 'lucide-react';
+import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound, Wrench } from 'lucide-react';
 import { api, useApi } from './api.js';
 import Auth from './pages/Auth.jsx';
+import Account from './pages/Account.jsx';
 import SignIns from './pages/SignIns.jsx';
 import ClaudeButton from './components/ClaudeButton.jsx';
 import Dashboard from './pages/Dashboard.jsx';
@@ -17,6 +18,7 @@ const NAV = [
   ['', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderOpen], ['tasks', 'Tickets', ClipboardList],
   ['chat', 'Claude Chat', MessageSquare], ['inspect', 'Website Inspection', Globe], ['reports', 'Reports', FileCheck2], ['signins', 'Sign-ins', KeyRound], ['settings', 'Settings', Cog],
 ];
+const ACCOUNT_NAV = ['account', 'Account', UserRound];
 
 function useRoute() {
   const [hash, setHash] = useState(window.location.hash);
@@ -30,23 +32,22 @@ function useRoute() {
 
 export default function App() {
   const [auth, setAuth] = useState({ checked: false, authRequired: false, user: null });
-  useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('auth check failed'))))
-      .then((res) => setAuth({ checked: true, authRequired: !!res.authRequired, user: res.user || null }))
-      .catch(() => setAuth({ checked: true, authRequired: false, user: null }));
-  }, []);
+  const loadMe = () => fetch('/api/auth/me')
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('auth check failed'))))
+    .then((res) => setAuth((a) => ({ ...a, checked: true, authRequired: !!res.authRequired, user: res.user || null, config: { inviteRequired: res.inviteRequired, mailEnabled: res.mailEnabled, googleEnabled: res.googleEnabled } })))
+    .catch(() => setAuth({ checked: true, authRequired: false, user: null }));
+  useEffect(() => { loadMe(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!auth.checked) return <div className="muted" style={{ padding: 48, textAlign: 'center' }}>Loading TaskFixer...</div>;
   if (auth.authRequired && !auth.user) {
-    return <Auth onDone={(user) => setAuth({ checked: true, authRequired: true, user })} />;
+    return <Auth config={auth.config} onDone={(user) => { window.location.hash = ''; setAuth((a) => ({ ...a, checked: true, authRequired: true, user })); loadMe(); }} />;
   }
-  return <MainApp auth={auth} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); setAuth((a) => ({ ...a, user: null })); }} />;
+  return <MainApp auth={auth} refreshProfile={loadMe} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); window.location.hash = ''; setAuth((a) => ({ ...a, user: null })); loadMe(); }} />;
 }
 
-function MainApp({ auth, onLogout }) {
+function MainApp({ auth, onLogout, refreshProfile }) {
   const [page, id] = useRoute();
-  const pageLabel = NAV.find(([path]) => path === page)?.[1] || 'Dashboard';
+  const pageLabel = [...NAV, ACCOUNT_NAV].find(([path]) => path === page)?.[1] || 'Dashboard';
   const [theme, setTheme] = useState(() => window.localStorage.getItem('taskfixer-theme') === 'dark' ? 'dark' : 'light');
   // While a sign-in is under way the state is refreshed every second, so it shows as soon as it changes.
   const [fast, setFast] = useState(false);
@@ -60,14 +61,14 @@ function MainApp({ auth, onLogout }) {
   const shared = { state, reload };
   const views = {
     projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
-    chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
+    account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
   };
 
   return (
     <div className="layout">
       <nav className="layout__nav">
         <span className="layout__brand"><Wrench size={18} /> TaskFixer</span>
-        {NAV.map(([path, label, Icon]) => (
+        {[...NAV, ...(auth?.authRequired ? [ACCOUNT_NAV] : [])].map(([path, label, Icon]) => (
           <a key={path} aria-label={label} title={label} href={`#/${path}`} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
             <Icon size={16} /> <span>{label}</span>
             {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
@@ -79,7 +80,7 @@ function MainApp({ auth, onLogout }) {
         <header className="layout__top">
           {auth?.authRequired && auth?.user && (
             <div className="row" style={{ marginRight: 'auto' }}>
-              <span className="muted" style={{ fontSize: 13 }}>Signed in as <strong>{auth.user.username}</strong></span>
+              <a className="usermenu" href="#/account" title="Your account"><span className="usermenu__avatar" aria-hidden="true">{(auth.user.name || auth.user.email || auth.user.username || '?').trim()[0].toUpperCase()}</span><span className="usermenu__name">{auth.user.name || auth.user.email || auth.user.username}</span></a>
               <button type="button" className="icon-button" title="Log out" onClick={onLogout}><LogOut size={16} /></button>
             </div>
           )}

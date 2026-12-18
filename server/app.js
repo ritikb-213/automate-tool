@@ -6,7 +6,8 @@ import spawn from 'cross-spawn';
 import { APP_ROOT } from './config.js';
 import { createStore, newId } from './store.js';
 import { createSettings } from './settings.js';
-import { createUserAuth } from './auth/users.js';
+import { createUserAuth, passwordProblems } from './auth/users.js';
+import { createMailer } from './auth/mailer.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
 import { findBrowser } from './browser/normalWindow.js';
 import { openInVsCode, vsCodeCandidates } from './editor.js';
@@ -43,7 +44,12 @@ export function createApp(config, overrides = {}) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   const allowRemote = process.env.HOST === '0.0.0.0';
   const hosted = allowRemote;
-  const userAuth = createUserAuth(config.dataDir, { secret: config.sessionSecret, signupCode: config.signupCode });
+  const userAuth = createUserAuth(config.dataDir, {
+    secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl,
+    mailer: overrides.mailer || createMailer({ apiKey: config.resendApiKey, from: config.mailFrom }),
+    google: { clientId: config.googleClientId, clientSecret: config.googleClientSecret },
+    fetchImpl: overrides.fetchImpl || fetch,
+  });
   const reqStorage = new AsyncLocalStorage();
   const userContexts = new Map();
   const signInBrowser = overrides.signInBrowser || findBrowser();
@@ -199,7 +205,8 @@ export function createApp(config, overrides = {}) {
   setTimeout(() => { try { pipeline.selfCheck(); } catch { /* the next round tries again */ } }, 8_000).unref();
 
   const app = express();
-  if (allowRemote) app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  if (allowRemote) app.set('trust proxy', config.trustProxyHops || 1);
   // Local only: refuse other host names (DNS rebinding) and requests made by other websites.
   app.use((req, res, next) => {
     const allowRemote = process.env.HOST === '0.0.0.0';
@@ -212,46 +219,110 @@ export function createApp(config, overrides = {}) {
     if (badHost || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
       return res.status(403).json({ error: 'Request refused' });
     }
-    res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+    res.set({
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()', 'Cross-Origin-Opener-Policy': 'same-origin',
+      ...(allowRemote ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
+      ...(req.path.startsWith('/api/') ? { 'Cache-Control': 'no-store' } : {}),
+    });
     return next();
   });
   app.use(express.json({ limit: '50mb' }));
 
+  // ---- Accounts (hosted). Every answer here is generic enough not to reveal which accounts exist.
+  const ctxOf = (req) => ({ ip: req.ip });
+  const authRoute = (fn) => async (req, res) => {
+    try {
+      res.json((await fn(req, res)) ?? { ok: true });
+    } catch (err) {
+      if (err.retryAfter) res.set('Retry-After', String(err.retryAfter));
+      if (!err.status) console.error('auth error:', err.message);
+      res.status(err.status || 500).json({ error: err.status ? err.message : 'Something went wrong. Please try again.', ...(err.code ? { code: err.code } : {}) });
+    }
+  };
+  const signedIn = (req) => (allowRemote ? userAuth.readSession(req) : { id: 'local', username: 'local' });
+  const mustBeSignedIn = (req) => {
+    const user = signedIn(req);
+    if (!user) throw Object.assign(new Error('Sign in required'), { status: 401 });
+    return user;
+  };
   app.get('/api/auth/me', (req, res) => {
     if (!allowRemote) return res.json({ user: { id: 'local', username: 'local' }, authRequired: false });
     const user = userAuth.readSession(req);
-    return res.json({ user, authRequired: true, inviteRequired: userAuth.inviteRequired });
+    return res.json({
+      user: user && { id: user.id, username: user.username, email: user.email, name: user.name },
+      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled,
+    });
   });
-
-  app.post('/api/auth/register', (req, res) => {
-    try {
-      const user = userAuth.register(req.body?.username, req.body?.password, req.body?.inviteCode);
-      userAuth.setCookie(res, user, req);
-      return res.json({ user });
-    } catch (err) {
-      return res.status(400).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/auth/login', (req, res) => {
-    try {
-      const user = userAuth.verify(req.body?.username, req.body?.password);
-      userAuth.setCookie(res, user, req);
-      return res.json({ user });
-    } catch (err) {
-      return res.status(401).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/auth/logout', (_req, res) => {
-    userAuth.clearCookie(res);
+  app.post('/api/auth/register', authRoute(async (req, res) => {
+    const { user, needsVerification } = await userAuth.register(req.body || {}, ctxOf(req));
+    if (user) userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    return { user, needsVerification };
+  }));
+  app.post('/api/auth/login', authRoute(async (req, res) => {
+    const user = await userAuth.login(req.body || {}, ctxOf(req));
+    userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    return { user };
+  }));
+  app.post('/api/auth/logout', (req, res) => {
+    userAuth.endSession(req);
+    userAuth.clearCookie(res, req);
     return res.json({ ok: true });
   });
+  app.post('/api/auth/forgot', authRoute(async (req) => { await userAuth.forgot(req.body?.email, ctxOf(req)); }));
+  app.post('/api/auth/reset', authRoute(async (req) => { await userAuth.reset(req.body?.token, req.body?.password); }));
+  app.post('/api/auth/verify', authRoute(async (req, res) => {
+    const user = userAuth.verifyEmail(req.body?.token);
+    userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    return { user };
+  }));
+  app.post('/api/auth/resend', authRoute(async (req) => { await userAuth.resend(req.body?.email, ctxOf(req)); }));
+  app.post('/api/auth/password-check', (req, res) => res.json({ problems: passwordProblems(req.body?.password, req.body?.email) }));
 
-  app.use('/api', (req, res, next) => {
+  // Google sign-in: the person is sent to Google and comes back to the callback below.
+  app.get('/api/auth/google/start', (req, res) => {
+    try {
+      const { url, cookie } = userAuth.googleStart(req, req.query.invite);
+      res.append('Set-Cookie', cookie);
+      return res.redirect(url);
+    } catch (err) {
+      return res.redirect(`/#/auth-error/${encodeURIComponent(err.status ? err.message : 'Google sign-in failed')}`);
+    }
+  });
+  app.get('/api/auth/google/callback', async (req, res) => {
+    try {
+      const user = await userAuth.googleFinish(req.query, req);
+      userAuth.clearOauthCookie(res);
+      userAuth.setCookie(res, userAuth.createSession(user, req), req);
+      return res.redirect('/');
+    } catch (err) {
+      userAuth.clearOauthCookie(res);
+      if (!err.status) console.error('google error:', err.message);
+      return res.redirect(`/#/auth-error/${encodeURIComponent(err.status ? err.message : 'Google sign-in failed')}`);
+    }
+  });
+
+  // Account settings: always about the signed-in person's own account.
+  app.get('/api/account', authRoute((req) => { const u = mustBeSignedIn(req); return userAuth.profile(u.id, u.sessionId); }));
+  app.post('/api/account/profile', authRoute((req) => { userAuth.updateName(mustBeSignedIn(req).id, req.body?.name); }));
+  app.post('/api/account/password', authRoute(async (req) => { const u = mustBeSignedIn(req); await userAuth.changePassword(u.id, req.body?.current, req.body?.next, u.sessionId); }));
+  app.post('/api/account/sessions/revoke-others', authRoute((req) => { const u = mustBeSignedIn(req); userAuth.revokeOthers(u.id, u.sessionId); }));
+  app.post('/api/account/delete', authRoute(async (req, res) => {
+    const u = mustBeSignedIn(req);
+    if (req.body?.confirm !== 'DELETE') throw Object.assign(new Error('Type DELETE to confirm'), { status: 400 });
+    await userAuth.deleteAccount(u.id, req.body?.password);
+    // Everything saved for this person goes with the account.
+    for (const dir of [path.join(config.dataDir, 'users', u.id), path.join(config.projectsDir, u.id)]) fs.rmSync(dir, { recursive: true, force: true });
+    userContexts.delete(u.id);
+    userAuth.clearCookie(res, req);
+  }));
+
+  app.use(['/api', '/files', '/reads'], (req, res, next) => {
     if (!allowRemote) return reqStorage.run(getUserContext('local'), next);
     const user = userAuth.readSession(req);
     if (!user) return res.status(401).json({ error: 'Sign in required' });
+    req.user = user;
     return reqStorage.run(getUserContext(user.id), next);
   });
 
@@ -259,7 +330,10 @@ export function createApp(config, overrides = {}) {
     try {
       res.json((await fn(req)) ?? { ok: true });
     } catch (err) {
-      res.status(400).json({ error: redact(err.message) });
+      // File-system and network errors can name server paths; the person gets a plain message instead.
+      const internal = /^E[A-Z]+$/.test(String(err.code || ''));
+      if (internal) console.error('request error:', err.code, err.message);
+      res.status(400).json({ error: internal ? 'Something went wrong on the server. Please try again.' : redact(err.message) });
     }
   };
   // Long operations run in the background; the page polls the task for progress.
@@ -832,6 +906,14 @@ export function createApp(config, overrides = {}) {
   const dist = path.join(APP_ROOT, 'web', 'dist');
   app.use(express.static(dist));
   app.get('/', (req, res) => res.status(503).send('Run "npm run build" first.'));
+
+  // Anything not handled above (for example, a request body that is not valid JSON) gets a plain answer.
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.type === 'entity.parse.failed' ? 400 : err.type === 'entity.too.large' ? 413 : 500;
+    if (status === 500) console.error('unhandled error:', err.message);
+    return res.status(status).json({ error: status === 500 ? 'Something went wrong. Please try again.' : 'That request could not be read.' });
+  });
 
   const close = async () => { clearInterval(timer); clearInterval(healer); await Promise.all(Object.values(spaces).map((b) => b.close())); };
   return { app, store, pipeline, settings, close, checkForNewTasks };
