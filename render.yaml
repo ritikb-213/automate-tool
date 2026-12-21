@@ -31,6 +31,10 @@ services:
         sync: false            # optional, read-only
       - key: ALLOWED_ORIGINS
         sync: false            # optional: your Vercel address, e.g. https://taskfixer.vercel.app
+      - key: DATABASE_URL
+        sync: false            # optional safety net: a PostgreSQL address. Accounts and sign-ins are copied there (encrypted) and restored after a restart
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true    # encrypts what is copied to the database; keep it, or saved data cannot be read
       - key: PUBLIC_URL
         sync: false            # the address people open, e.g. https://taskfixer.onrender.com (used in emailed links and Google sign-in)
       - key: GOOGLE_CLIENT_ID

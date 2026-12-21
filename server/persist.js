@@ -1,0 +1,114 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import pg from 'pg';
+
+const MAX_FILE = 2 * 1024 * 1024;
+// Browser profiles, git clones, backups and pictures are large and can be rebuilt; the small state files cannot.
+const SKIP_DIRS = new Set(['backups', 'projects', 'node_modules', 'screenshots', 'reads', 'downloads', 'browser-profile', 'cache', 'Cache', 'Code Cache', 'GPUCache']);
+
+/** Which files under the data folder are state worth keeping: JSON records, cookie files and Claude's own login files. */
+export function isStateFile(rel) {
+  const parts = rel.split(path.sep);
+  const name = parts[parts.length - 1];
+  if (name.endsWith('.tmp') || name.endsWith('.bak')) return false;
+  if (parts.slice(0, -1).some((p) => SKIP_DIRS.has(p) || p.startsWith('platform-'))) return false;
+  const inClaude = parts.length >= 2 && parts[parts.length - 2] === 'claude';
+  if (inClaude) return name === '.claude.json' || name === '.credentials.json';
+  return name.endsWith('.json') || name === '.storage-id';
+}
+
+function keyFrom(secret) { return crypto.scryptSync(String(secret), 'taskfixer-state-v1', 32); }
+function seal(key, buffer) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const body = Buffer.concat([c.update(buffer), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64');
+}
+function open(key, text) {
+  const raw = Buffer.from(text, 'base64');
+  const d = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
+  d.setAuthTag(raw.subarray(12, 28));
+  return Buffer.concat([d.update(raw.subarray(28)), d.final()]);
+}
+
+function walk(dir, base = dir, out = []) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.name.startsWith('platform-')) walk(full, base, out); } else if (e.isFile()) {
+      const rel = path.relative(base, full);
+      if (isStateFile(rel)) out.push(rel);
+    }
+  }
+  return out;
+}
+
+/**
+ * Keeps the data folder's state files in a PostgreSQL database, so a server whose disk is erased on every restart
+ * still has its accounts, settings and platform sign-ins. The files stay the working copy; the database is the safe copy.
+ * Contents are encrypted before they leave the server.
+ */
+export function createPersistence({ url, dataDir, secret, pool, log = console }) {
+  const local = /@(localhost|127\.0\.0\.1)(:|\/|$)/.test(url || '') || /sslmode=disable/.test(url || '');
+  const db = pool || new pg.Pool({ connectionString: url, max: 2, ssl: local ? false : { rejectUnauthorized: false }, connectionTimeoutMillis: 10_000 });
+  const key = keyFrom(secret || url);
+  const seen = new Map();
+  let timer = null;
+  let busy = Promise.resolve();
+
+  const stamp = (file) => { const s = fs.statSync(file); return `${s.mtimeMs}:${s.size}`; };
+
+  async function restore() {
+    await db.query('CREATE TABLE IF NOT EXISTS taskfixer_state (path TEXT, data TEXT, updated TIMESTAMPTZ)');
+    await db.query('CREATE UNIQUE INDEX IF NOT EXISTS taskfixer_state_path ON taskfixer_state (path)');
+    const { rows } = await db.query('SELECT path, data, updated FROM taskfixer_state');
+    let restored = 0;
+    for (const row of rows) {
+      const rel = path.normalize(row.path);
+      if (rel.startsWith('..') || path.isAbsolute(rel) || !isStateFile(rel)) continue;
+      const file = path.join(dataDir, rel);
+      let data;
+      try { data = open(key, row.data); } catch { log.warn?.(`State file ${rel} in the database could not be decrypted (different key?). Skipped.`); continue; }
+      // A local copy that is newer than the database (the disk survived) wins.
+      if (fs.existsSync(file) && fs.statSync(file).mtimeMs >= new Date(row.updated).getTime()) { seen.set(rel, stamp(file)); continue; }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, data, { mode: 0o600 });
+      seen.set(rel, stamp(file));
+      restored += 1;
+    }
+    return { restored, total: rows.length };
+  }
+
+  async function push() {
+    const now = new Set(walk(dataDir));
+    for (const rel of now) {
+      const file = path.join(dataDir, rel);
+      let s;
+      try { s = fs.statSync(file); } catch { continue; }
+      if (s.size > MAX_FILE || seen.get(rel) === `${s.mtimeMs}:${s.size}`) continue;
+      const data = fs.readFileSync(file);
+      await db.query('INSERT INTO taskfixer_state (path, data, updated) VALUES ($1, $2, now()) ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated = now()', [rel, seal(key, data)]);
+      seen.set(rel, `${s.mtimeMs}:${s.size}`);
+    }
+    for (const rel of [...seen.keys()]) {
+      if (!now.has(rel) && !fs.existsSync(path.join(dataDir, rel))) {
+        await db.query('DELETE FROM taskfixer_state WHERE path = $1', [rel]);
+        seen.delete(rel);
+      }
+    }
+  }
+
+  const flush = () => { busy = busy.then(push).catch((err) => log.error?.(`Saving state to the database failed: ${err.message}`)); return busy; };
+
+  return {
+    restore,
+    flush,
+    start(every = 4000) {
+      timer = setInterval(flush, every);
+      timer.unref();
+    },
+    async stop() { clearInterval(timer); await flush(); await db.end?.().catch(() => {}); },
+  };
+}

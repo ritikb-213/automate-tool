@@ -45,7 +45,7 @@ export function createApp(config, overrides = {}) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   const allowRemote = process.env.HOST === '0.0.0.0';
   const hosted = allowRemote;
-  const storage = checkStorage(config.dataDir, { hosted: allowRemote });
+  const storage = checkStorage(config.dataDir, { hosted: allowRemote, external: !!overrides.externalStorage });
   const userAuth = createUserAuth(config.dataDir, {
     secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl,
     mailer: overrides.mailer || createMailer({ apiKey: config.resendApiKey, from: config.mailFrom }),
