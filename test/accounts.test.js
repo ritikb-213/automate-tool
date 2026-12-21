@@ -52,9 +52,10 @@ test('email signup needs verification, then login works; wrong passwords are ref
     assert.equal(again.status, 400, 'a link works once');
     const bad = await call(t.base, 'POST', '/api/auth/login', { identifier: 'ann@example.com', password: 'wrong-pass1' });
     assert.equal(bad.status, 401);
-    assert.equal(bad.json.error, 'Wrong email or password');
+    assert.match(bad.json.error, /not correct|No account/);
     const none = await call(t.base, 'POST', '/api/auth/login', { identifier: 'nobody@example.com', password: 'wrong-pass1' });
-    assert.equal(none.json.error, bad.json.error, 'same answer for unknown accounts');
+    assert.equal(none.json.code, 'no_account', 'an unknown email is named as such');
+    assert.equal(bad.json.code, 'bad_password');
     const ok = await call(t.base, 'POST', '/api/auth/login', { identifier: 'ann@example.com', password: 'Str0ng-pass!' });
     assert.equal(ok.status, 200);
     const me = await call(t.base, 'GET', '/api/auth/me', null, ok.cookie);

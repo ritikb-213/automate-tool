@@ -199,7 +199,7 @@ export default function Auth({ onDone, config = {} }) {
           <li><Undo2 size={18} /><span><strong>Safe by design</strong>Originals are kept, so any change can be undone.</span></li>
         </ul>
       </aside>
-      <main className="auth__panel"><div className="auth__card">{body}</div></main>
+      <main className="auth__panel"><div className="auth__card">{config?.storageWarning && <div className="notice notice--warn" role="alert" style={{ marginBottom: 14 }}>{config.storageWarning}</div>}{body}</div></main>
     </div>
   );
 }

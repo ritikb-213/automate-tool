@@ -44,8 +44,35 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     // A container runs as root, which Chromium refuses without these.
     ...(!signIn && process.env.HOST === '0.0.0.0' ? { args: ['--no-sandbox', '--disable-dev-shm-usage'] } : {}),
   });
+  // Many sites sign you in with cookies that have no expiry date, and a browser drops those when it closes.
+  // On a server the browser closes on every restart, so those cookies are kept in a file next to the profile
+  // and given a long life when the browser starts again. The profile itself already holds the same secrets.
+  const cookieFile = `${profile}.cookies.json`;
+  const KEEP_DAYS = 30;
+  const restoreCookies = async (context) => {
+    if (!remoteSignIn) return;
+    try {
+      const saved = JSON.parse(fs.readFileSync(cookieFile, 'utf8'));
+      const horizon = Math.floor(Date.now() / 1000) + KEEP_DAYS * 86400;
+      const fresh = saved.filter((c) => c.expires === -1 || c.expires > Date.now() / 1000).map((c) => ({ ...c, expires: c.expires === -1 ? horizon : c.expires }));
+      if (fresh.length) await context.addCookies(fresh);
+    } catch { /* nothing saved yet */ }
+  };
+  const saveCookies = async () => {
+    if (!remoteSignIn || !opening) return;
+    try {
+      const context = await opening;
+      const cookies = await context.cookies();
+      if (!cookies.length) return;
+      fs.mkdirSync(path.dirname(cookieFile), { recursive: true });
+      fs.writeFileSync(cookieFile, JSON.stringify(cookies), { mode: 0o600 });
+    } catch { /* the browser is closing */ }
+  };
+  const cookieTimer = remoteSignIn ? setInterval(saveCookies, 30_000) : null;
+  cookieTimer?.unref();
   const getContext = () => {
-    opening ??= launch().then((context) => {
+    opening ??= launch().then(async (context) => {
+      await restoreCookies(context);
       context.on('close', () => { opening = null; live.reset(); });
       return context;
     }).catch((err) => { opening = null; throw err; });
@@ -76,6 +103,7 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       return await fn(context, async () => { const page = await context.newPage(); pages.push(page); return page; });
     } finally {
       await Promise.all(pages.map((p) => p.close().catch(() => {})));
+      await saveCookies();
     }
   });
 
@@ -109,7 +137,7 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       title: document.title,
       text: document.body?.innerText || '',
       // Some login pages ask for an email first, so the address is checked as well as the password box.
-      needsSignIn: !!document.querySelector('input[type=password]') || /\/(log-?in|sign-?in|sso)(\/|\.|$)/i.test(location.pathname) || location.hostname === 'accounts.google.com',
+      needsSignIn: [...document.querySelectorAll('input[type=password]')].some((el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }) || /\/(log-?in|sign-?in|sso)(\/|\.|$)/i.test(location.pathname) || location.hostname === 'accounts.google.com',
       links: [...document.querySelectorAll('a[href]')].map((a) => ({ href: a.href, text: a.innerText.trim().slice(0, 120) })),
     }));
     return { ...info, url: page.url(), text: redact(info.text).slice(0, 60_000), links: info.links.filter((l) => /^https?:/.test(l.href)).slice(0, 300) };
@@ -245,6 +273,7 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
           onOpen?.();
           await live.open(target);
           if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+          await saveCookies();
         });
       }
       return exclusive(async () => {
@@ -262,10 +291,15 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       return exclusive(async () => {
         if (opening) await (await opening).close().catch(() => {});
         fs.rmSync(profile, { recursive: true, force: true });
+        fs.rmSync(cookieFile, { force: true });
       });
     },
 
+    saveCookies,
+
     async close() {
+      clearInterval(cookieTimer);
+      await saveCookies();
       if (opening) await (await opening).close().catch(() => {});
     },
   };

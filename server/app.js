@@ -1,3 +1,4 @@
+import { checkStorage } from './storage.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -44,6 +45,7 @@ export function createApp(config, overrides = {}) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   const allowRemote = process.env.HOST === '0.0.0.0';
   const hosted = allowRemote;
+  const storage = checkStorage(config.dataDir, { hosted: allowRemote });
   const userAuth = createUserAuth(config.dataDir, {
     secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl,
     mailer: overrides.mailer || createMailer({ apiKey: config.resendApiKey, from: config.mailFrom }),
@@ -252,6 +254,7 @@ export function createApp(config, overrides = {}) {
     const user = userAuth.readSession(req);
     return res.json({
       user: user && { id: user.id, username: user.username, email: user.email, name: user.name },
+      storageWarning: storage.warning,
       authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled,
     });
   });
@@ -348,6 +351,16 @@ export function createApp(config, overrides = {}) {
   };
 
   app.get('/api/state', handle(async () => {
+    // A sign-in that looked expired may still be good (the site was slow, or the server just restarted), so it is
+    // checked again quietly now and then instead of asking for another login.
+    for (const p of PLATFORMS) {
+      const saved = platform(p.key);
+      const si = signIns[p.key];
+      if (saved.url && saved.expired && !si.signingIn && Date.now() - (si.lastRecheck || 0) > 10 * 60_000) {
+        si.lastRecheck = Date.now();
+        checkSignIn(p.key, saved.url).catch(() => {});
+      }
+    }
     return {
       claude: await claudeState(), settings: settings.read(),
       platforms: PLATFORMS.map((p) => {
@@ -356,7 +369,7 @@ export function createApp(config, overrides = {}) {
         return { ...saved, signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
-      hosted, newTasks: found.filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
+      hosted, storage: { persistent: storage.persistent, warning: storage.warning }, newTasks: found.filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
     };
   }));
   app.post('/api/settings', handle((req) => {
@@ -403,6 +416,9 @@ export function createApp(config, overrides = {}) {
   const idle = (key) => {
     if (signIns[key].signingIn) throw new Error(`Close the ${platform(key).name} window first.`);
   };
+  const needsLoginMessage = (name, afterWindow) => hosted
+    ? `${name} did not open as signed in for this server's browser. Being signed in on your own computer does not carry over, because this server runs its own private browser. Press "Log in to ${name}", sign in on the screen shown here once, then press "I've signed in". It is remembered for next time.`
+    : `${name} ${afterWindow ? 'still ' : ''}asks you to sign in. Open the login page again and finish signing in.`;
   /** A light look at the platform's page: does it open without asking you to sign in? */
   async function checkSignIn(key, url) {
     const page = await trackers[key].readUrl(url, { quick: true });
@@ -420,7 +436,7 @@ export function createApp(config, overrides = {}) {
     trackers[key].openSignIn(url, window.signal, () => { signIns[key].phase = 'authenticating'; })
       .then(async () => {
         signIns[key].phase = 'connecting';
-        if (!(await checkSignIn(key, url))) signIns[key].error = `${name} still asks you to sign in. Open the login page again and finish signing in.`;
+        if (!(await checkSignIn(key, url))) signIns[key].error = needsLoginMessage(name, true);
       })
       .catch((err) => { signIns[key].error = redact(err.message).split('\n')[0]; })
       .finally(() => { clearTimeout(timeout); Object.assign(signIns[key], { signingIn: false, phase: '', window: null }); });
@@ -453,7 +469,7 @@ export function createApp(config, overrides = {}) {
     if (signIns[key].signingIn) { signIns[key].window?.abort(); return; }
     Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '' });
     try {
-      if (!(await checkSignIn(key, url))) signIns[key].error = `${platform(key).name} asks you to sign in.`;
+      if (!(await checkSignIn(key, url))) signIns[key].error = needsLoginMessage(platform(key).name, false);
     } catch (err) {
       signIns[key].error = redact(err.message).split('\n')[0];
     } finally {

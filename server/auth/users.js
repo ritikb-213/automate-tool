@@ -25,13 +25,25 @@ const fail = (message, status = 400, code) => Object.assign(new Error(message), 
 const normEmail = (v) => String(v || '').trim().toLowerCase();
 const isEmail = (v) => v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 
+/** A missing file is an empty list. A file that exists but cannot be read is never treated as empty: that would erase every account on the next save. */
 function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  for (const candidate of [file, `${file}.bak`]) {
+    let text;
+    try { text = fs.readFileSync(candidate, 'utf8'); } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw fail('Account storage could not be read. Please try again in a moment.', 503);
+    }
+    try { return JSON.parse(text); } catch { /* try the previous copy */ }
+  }
+  if (fs.existsSync(file)) throw fail('Account storage is damaged. Restore it from a backup before anyone signs in.', 503);
+  return fallback;
 }
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${random(6)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try { fs.writeSync(fd, JSON.stringify(data, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak`);
   fs.renameSync(tmp, file);
 }
 function parseCookies(header = '') {
@@ -186,9 +198,18 @@ export function createUserAuth(dataDir, options = {}) {
     const identifier = normEmail(input.identifier || input.email || input.username);
     limiter.hit(`login-ip:${ctx.ip}`, 30, 15 * 60_000);
     limiter.hit(`login:${identifier}`, 8, 15 * 60_000, 'Too many wrong tries for this account. Wait 15 minutes, or reset your password.');
-    const user = users().find((u) => u.username === identifier || u.email === identifier);
+    const all = users();
+    const user = all.find((u) => u.username === identifier || u.email === identifier);
     const ok = await checkHash(input.password, user);
-    if (!user || !ok) throw fail('Wrong email or password', 401);
+    if (!user) {
+      throw fail(all.length
+        ? 'No account was found for that email. Check the spelling, or create an account.'
+        : 'This server has no saved accounts. If you registered before, the server may have lost its saved data after a restart. Create the account again, and ask the owner to attach a persistent disk.', 401, 'no_account');
+    }
+    if (!ok) {
+      if (!user.passwordHash) throw fail('This account signs in with Google. Use "Continue with Google", or reset the password to add one.', 401, 'no_password');
+      throw fail('That password is not correct. Try again, or use "Forgot password".', 401, 'bad_password');
+    }
     if (!user.emailVerified) throw fail('Confirm your email first. Check your inbox, or ask for a new link.', 403, 'unverified');
     limiter.clear(`login:${identifier}`);
     return view(user);
