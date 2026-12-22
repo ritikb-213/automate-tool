@@ -49,7 +49,7 @@ export function createApp(config, overrides = {}) {
   const hosted = allowRemote;
   const storage = checkStorage(config.dataDir, { hosted: allowRemote, external: !!overrides.externalStorage });
   const userAuth = createUserAuth(config.dataDir, {
-    secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl,
+    secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl, ownerResetCode: config.ownerResetCode,
     mailer: overrides.mailer || createMailer({ apiKey: config.resendApiKey, from: config.mailFrom }),
     google: { clientId: config.googleClientId, clientSecret: config.googleClientSecret },
     fetchImpl: overrides.fetchImpl || fetch,
@@ -285,7 +285,7 @@ export function createApp(config, overrides = {}) {
     return res.json({
       user: user && { id: user.id, username: user.username, email: user.email, name: user.name },
       storageWarning: storage.warning,
-      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled,
+      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled, ownerReset: userAuth.ownerReset,
     });
   });
   app.post('/api/auth/register', authRoute(async (req, res) => {

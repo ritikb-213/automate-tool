@@ -27,6 +27,8 @@ services:
         sync: false            # default AI engine: free key from Google AI Studio (aistudio.google.com); never commit it
       - key: ANTHROPIC_API_KEY
         sync: false            # optional: Claude as an extra engine; never commit it
+      - key: OWNER_RESET_CODE # optional: 16+ characters, lets you reset anyone's forgotten password
+        sync: false
       - key: SIGNUP_CODE
         sync: false            # the invite code people need to create an account
       - key: FIGMA_TOKEN

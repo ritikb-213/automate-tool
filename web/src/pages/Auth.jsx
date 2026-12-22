@@ -104,7 +104,9 @@ export default function Auth({ onDone, config = {} }) {
   const submitForgot = run(async () => { await api('/auth/forgot', { email: identifier }); setSentTo(identifier); setMode('forgot-sent'); });
   const submitRecover = run(async () => {
     const res = await api('/auth/recover', { email: identifier, code, password });
-    setCode(''); setPassword(''); setNewCode({ code: res.recoveryCode, user: null }); setMode('code');
+    setCode(''); setPassword('');
+    if (res.recoveryCode) { setNewCode({ code: res.recoveryCode, user: null }); setMode('code'); }
+    else { setMode('login'); setMessage({ tone: 'success', text: 'The password was changed. Sign in with the new one, then change it under Account.' }); }
   });
   const afterCode = () => {
     if (newCode.user) return onDone(newCode.user);
@@ -162,10 +164,10 @@ export default function Auth({ onDone, config = {} }) {
     body = (
       <form onSubmit={submitRecover}>
         <h2 className="auth__title">Forgot your password?</h2>
-        <p className="muted">Enter your email, your recovery code and a new password.</p>
+        <p className="muted">{config.ownerReset ? 'Enter your email, a code and a new password. No recovery code? Ask the person who runs this workspace to reset it for you.' : 'Enter your email, your recovery code and a new password.'}</p>
         {banner}
         <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="email" required /></div>
-        <div className="field"><label className="field__label" htmlFor="a-code">Recovery code</label><input id="a-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" required /></div>
+        <PasswordInput id="a-code" label={config.ownerReset ? 'Recovery code or owner code' : 'Recovery code'} value={code} onChange={setCode} autoComplete="off" />
         <PasswordInput id="a-newpw" label="New password" value={password} onChange={setPassword} autoComplete="new-password" meter hint="At least 8 characters, mixing letters with numbers or symbols." />
         <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Change password')}</button>
         {config.googleEnabled && <a className="button button--google" href={googleHref}><GoogleLogo /> Continue with Google</a>}

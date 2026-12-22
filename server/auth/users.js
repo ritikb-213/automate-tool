@@ -75,7 +75,9 @@ export function passwordProblems(password, identifier = '') {
 }
 
 export function createUserAuth(dataDir, options = {}) {
-  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch } = options;
+  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch, ownerResetCode = '' } = options;
+  // The person running the server can reset anyone's password with this. A short one is ignored: it could be guessed.
+  const ownerHash = String(ownerResetCode).trim().length >= 16 ? sha(String(ownerResetCode).trim()) : '';
   const usersFile = path.join(dataDir, 'users.json');
   const sessionsFile = path.join(dataDir, 'sessions.json');
   const limiter = createLimiter();
@@ -251,7 +253,7 @@ export function createUserAuth(dataDir, options = {}) {
     endAllSessions(user.id);
   }
 
-  /** Forgot password without email: the recovery code proves it is you. Each code works once. */
+  /** Forgot password without email: the recovery code (or the server owner's code) proves it. Each recovery code works once. */
   async function recover(input, ctx = {}) {
     const email = normEmail(input.email);
     limiter.hit(`recover-ip:${ctx.ip}`, 10, 60 * 60_000);
@@ -263,9 +265,13 @@ export function createUserAuth(dataDir, options = {}) {
     const given = Buffer.from(codeHash(input.code));
     const expected = Buffer.from(user?.recoveryHash || codeHash(random()));
     // One answer for a wrong email and a wrong code.
-    if (!crypto.timingSafeEqual(given, expected) || !user?.recoveryHash) throw fail('That email and recovery code do not match.', 400);
-    const recoveryCode = newRecoveryCode();
-    user.recoveryHash = codeHash(recoveryCode);
+    const own = crypto.timingSafeEqual(given, expected) && !!user?.recoveryHash;
+    const byOwner = !!ownerHash && crypto.timingSafeEqual(Buffer.from(sha(String(input.code || '').trim())), Buffer.from(ownerHash));
+    if (!user || !(own || byOwner)) throw fail('That email and code do not match.', 400);
+    // After an owner reset the person's own code stays as it was, so the owner never sees one of theirs.
+    const recoveryCode = own ? newRecoveryCode() : undefined;
+    if (recoveryCode) user.recoveryHash = codeHash(recoveryCode);
+    if (byOwner) user.emailVerified = true;
     user.salt = random(16);
     user.passwordHash = await hash(input.password, user.salt);
     saveUsers(list);
@@ -403,7 +409,7 @@ export function createUserAuth(dataDir, options = {}) {
   }
 
   return {
-    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn,
+    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, ownerReset: !!ownerHash,
     register, login, forgot, reset, recover, makeRecoveryCode, verifyEmail, resend,
     createSession, readSession, setCookie, clearCookie, endSession,
     profile, updateName, changePassword, revokeOthers, deleteAccount,

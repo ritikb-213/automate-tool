@@ -36,7 +36,7 @@ export default function App() {
   const [auth, setAuth] = useState({ checked: false, authRequired: false, user: null });
   const loadMe = () => fetch('/api/auth/me')
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error('auth check failed'))))
-    .then((res) => setAuth((a) => ({ ...a, checked: true, authRequired: !!res.authRequired, user: res.user || null, config: { storageWarning: res.storageWarning, inviteRequired: res.inviteRequired, mailEnabled: res.mailEnabled, googleEnabled: res.googleEnabled } })))
+    .then((res) => setAuth((a) => ({ ...a, checked: true, authRequired: !!res.authRequired, user: res.user || null, config: { storageWarning: res.storageWarning, inviteRequired: res.inviteRequired, mailEnabled: res.mailEnabled, googleEnabled: res.googleEnabled, ownerReset: res.ownerReset } })))
     .catch(() => setAuth({ checked: true, authRequired: false, user: null }));
   useEffect(() => { loadMe(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
