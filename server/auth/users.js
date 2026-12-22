@@ -75,7 +75,7 @@ export function passwordProblems(password, identifier = '') {
 }
 
 export function createUserAuth(dataDir, options = {}) {
-  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch, ownerResetCode = '' } = options;
+  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch, ownerResetCode = '', codeMailer = null } = options;
   // The person running the server can reset anyone's password with this. A short one is ignored: it could be guessed.
   const ownerHash = String(ownerResetCode).trim().length >= 16 ? sha(String(ownerResetCode).trim()) : '';
   const usersFile = path.join(dataDir, 'users.json');
@@ -189,7 +189,8 @@ export function createUserAuth(dataDir, options = {}) {
     };
     const needsVerification = !legacy && mailOn;
     // Shown once, at sign-up. Only its hash is kept.
-    const recoveryCode = needsVerification ? undefined : newRecoveryCode();
+    // Not needed when a code can be emailed.
+    const recoveryCode = needsVerification || codeMailer ? undefined : newRecoveryCode();
     if (recoveryCode) user.recoveryHash = codeHash(recoveryCode);
     if (needsVerification) {
       const token = issueToken(user, 'verify', DAY);
@@ -291,6 +292,52 @@ export function createUserAuth(dataDir, options = {}) {
     u.recoveryHash = codeHash(recoveryCode);
     saveUsers(list);
     return { recoveryCode };
+  }
+
+  // ---- forgot password with a 6-digit code by email
+  async function sendCode(emailInput, ctx = {}) {
+    if (!codeMailer) throw fail('Emailed codes are not set up on this server.', 503);
+    limiter.hit(`mailcode-ip:${ctx.ip}`, 10, 60 * 60_000);
+    const email = normEmail(emailInput);
+    if (!isEmail(email)) throw fail('Enter a valid email address');
+    limiter.hit(`mailcode:${email}`, 3, 60 * 60_000, 'Too many codes were asked for. Wait an hour.');
+    limiter.hit(`mailcode-day:${email}`, 8, DAY, 'Too many codes were asked for today. Try again tomorrow.');
+    const list = users();
+    const user = list.find((u) => u.email === email);
+    if (!user) return; // The same answer whether or not the address has an account.
+    const code = String(crypto.randomInt(1_000_000)).padStart(6, '0');
+    const salt = random(16);
+    user.mailCode = { salt, hash: sha(`${salt}:${code}`), expires: Date.now() + 10 * 60_000, tries: 0 };
+    saveUsers(list);
+    // Not awaited, so the answer takes as long for an unknown address.
+    codeMailer.send(email, code).catch((err) => console.error('reset code mail:', err.message));
+  }
+  async function resetWithCode(input, ctx = {}) {
+    limiter.hit(`coderesets-ip:${ctx.ip}`, 30, 60 * 60_000);
+    const email = normEmail(input.email);
+    const problems = passwordProblems(input.password, email);
+    if (problems.length) throw fail(problems.join('. '));
+    const wrong = () => fail('That code is not right or has expired. Ask for a new one.', 400);
+    const passwordSalt = random(16);
+    const passwordHash = await hash(input.password, passwordSalt);
+    // Read after the slow step, so tries made at the same moment cannot share one count.
+    const list = users();
+    const user = list.find((u) => u.email === email);
+    const saved = user?.mailCode;
+    if (!saved || saved.expires < Date.now() || saved.tries >= 5) throw wrong();
+    const given = sha(`${saved.salt}:${String(input.code || '').replace(/\D/g, '')}`);
+    if (!crypto.timingSafeEqual(Buffer.from(given), Buffer.from(saved.hash))) {
+      saved.tries += 1;
+      saveUsers(list);
+      throw wrong();
+    }
+    delete user.mailCode;
+    user.salt = passwordSalt;
+    user.passwordHash = passwordHash;
+    user.emailVerified = true;
+    saveUsers(list);
+    endAllSessions(user.id);
+    limiter.clear(`login:${email}`);
   }
 
   function verifyEmail(token) {
@@ -409,8 +456,8 @@ export function createUserAuth(dataDir, options = {}) {
   }
 
   return {
-    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, ownerReset: !!ownerHash,
-    register, login, forgot, reset, recover, makeRecoveryCode, verifyEmail, resend,
+    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, ownerReset: !!ownerHash, emailCode: !!codeMailer,
+    register, login, forgot, reset, recover, makeRecoveryCode, sendCode, resetWithCode, verifyEmail, resend,
     createSession, readSession, setCookie, clearCookie, endSession,
     profile, updateName, changePassword, revokeOthers, deleteAccount,
     googleStart, googleFinish, clearOauthCookie: (res) => res.append('Set-Cookie', `${OAUTH_COOKIE}=; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`),

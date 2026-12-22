@@ -108,6 +108,12 @@ export default function Auth({ onDone, config = {} }) {
     if (res.recoveryCode) { setNewCode({ code: res.recoveryCode, user: null }); setMode('code'); }
     else { setMode('login'); setMessage({ tone: 'success', text: 'The password was changed. Sign in with the new one, then change it under Account.' }); }
   });
+  const submitSendCode = run(async () => { await api('/auth/code', { email: identifier }); setCode(''); setPassword(''); setMode('email-code'); });
+  const submitEmailCode = run(async () => {
+    await api('/auth/code/reset', { email: identifier, code, password });
+    go('login');
+    setMessage({ tone: 'success', text: 'Your password was changed. Sign in with the new one.' });
+  });
   const afterCode = () => {
     if (newCode.user) return onDone(newCode.user);
     go('login');
@@ -160,14 +166,39 @@ export default function Auth({ onDone, config = {} }) {
         <button type="button" className="button button--primary auth__submit" onClick={afterCode}>I have saved it</button>
       </div>
     );
+  } else if (mode === 'forgot' && config.emailCode) {
+    body = (
+      <form onSubmit={submitSendCode}>
+        <h2 className="auth__title">Forgot your password?</h2>
+        <p className="muted">Enter your email and we will send you a 6-digit code.</p>
+        {banner}
+        <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="email" required /></div>
+        <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Send code')}</button>
+        <button type="button" className="link-button auth__back" onClick={() => go('recover')}>Use a recovery code instead</button>
+        <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
+      </form>
+    );
+  } else if (mode === 'email-code') {
+    body = (
+      <form onSubmit={submitEmailCode}>
+        <h2 className="auth__title">Check your email</h2>
+        <p className="muted">If an account exists for <strong>{identifier}</strong>, a 6-digit code is on its way. It works for 10 minutes. Check spam too.</p>
+        {banner}
+        <div className="field"><label className="field__label" htmlFor="a-mailcode">6-digit code</label><input id="a-mailcode" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} required /></div>
+        <PasswordInput id="a-newpw" label="New password" value={password} onChange={setPassword} autoComplete="new-password" meter hint="At least 8 characters, mixing letters with numbers or symbols." />
+        <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Change password')}</button>
+        <button type="button" className="link-button auth__back" onClick={() => go('forgot')}>Send a new code</button>
+        <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
+      </form>
+    );
   } else if (mode === 'recover' || (mode === 'forgot' && !config.mailEnabled)) {
     body = (
       <form onSubmit={submitRecover}>
         <h2 className="auth__title">Forgot your password?</h2>
-        <p className="muted">{config.ownerReset ? 'Enter your email, a code and a new password. No recovery code? Ask the person who runs this workspace to reset it for you.' : 'Enter your email, your recovery code and a new password.'}</p>
+        <p className="muted">{config.ownerReset && !config.emailCode ? 'Enter your email, a code and a new password. No recovery code? Ask the person who runs this workspace to reset it for you.' : 'Enter your email, your recovery code and a new password.'}</p>
         {banner}
         <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="email" required /></div>
-        <PasswordInput id="a-code" label={config.ownerReset ? 'Recovery code or owner code' : 'Recovery code'} value={code} onChange={setCode} autoComplete="off" />
+        <PasswordInput id="a-code" label={config.ownerReset && !config.emailCode ? 'Recovery code or owner code' : 'Recovery code'} value={code} onChange={setCode} autoComplete="off" />
         <PasswordInput id="a-newpw" label="New password" value={password} onChange={setPassword} autoComplete="new-password" meter hint="At least 8 characters, mixing letters with numbers or symbols." />
         <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Change password')}</button>
         {config.googleEnabled && <a className="button button--google" href={googleHref}><GoogleLogo /> Continue with Google</a>}

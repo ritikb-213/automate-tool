@@ -27,6 +27,10 @@ services:
         sync: false            # default AI engine: free key from Google AI Studio (aistudio.google.com); never commit it
       - key: ANTHROPIC_API_KEY
         sync: false            # optional: Claude as an extra engine; never commit it
+      - key: MAIL_SCRIPT_URL # password codes by email: see tools/gmail-reset-mailer.gs
+        sync: false
+      - key: MAIL_SCRIPT_KEY
+        sync: false
       - key: OWNER_RESET_CODE # optional: 16+ characters, lets you reset anyone's forgotten password
         sync: false
       - key: SIGNUP_CODE

@@ -8,6 +8,7 @@ import { APP_ROOT } from './config.js';
 import { createStore, newId } from './store.js';
 import { createSettings } from './settings.js';
 import { createUserAuth, passwordProblems } from './auth/users.js';
+import { createCodeMailer } from './auth/codeMailer.js';
 import { createMailer } from './auth/mailer.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
 import { findBrowser } from './browser/normalWindow.js';
@@ -50,6 +51,7 @@ export function createApp(config, overrides = {}) {
   const storage = checkStorage(config.dataDir, { hosted: allowRemote, external: !!overrides.externalStorage });
   const userAuth = createUserAuth(config.dataDir, {
     secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl, ownerResetCode: config.ownerResetCode,
+    codeMailer: overrides.codeMailer || createCodeMailer({ url: config.mailScriptUrl, key: config.mailScriptKey }),
     mailer: overrides.mailer || createMailer({ apiKey: config.resendApiKey, from: config.mailFrom }),
     google: { clientId: config.googleClientId, clientSecret: config.googleClientSecret },
     fetchImpl: overrides.fetchImpl || fetch,
@@ -285,7 +287,7 @@ export function createApp(config, overrides = {}) {
     return res.json({
       user: user && { id: user.id, username: user.username, email: user.email, name: user.name },
       storageWarning: storage.warning,
-      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled, ownerReset: userAuth.ownerReset,
+      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled, ownerReset: userAuth.ownerReset, emailCode: userAuth.emailCode,
     });
   });
   app.post('/api/auth/register', authRoute(async (req, res) => {
@@ -305,6 +307,8 @@ export function createApp(config, overrides = {}) {
   });
   app.post('/api/auth/forgot', authRoute(async (req) => { await userAuth.forgot(req.body?.email, ctxOf(req)); }));
   app.post('/api/auth/reset', authRoute(async (req) => { await userAuth.reset(req.body?.token, req.body?.password); }));
+  app.post('/api/auth/code', authRoute(async (req) => { await userAuth.sendCode(req.body?.email, ctxOf(req)); }));
+  app.post('/api/auth/code/reset', authRoute(async (req) => { await userAuth.resetWithCode(req.body || {}, ctxOf(req)); }));
   app.post('/api/auth/recover', authRoute((req) => userAuth.recover(req.body || {}, ctxOf(req))));
   app.post('/api/auth/verify', authRoute(async (req, res) => {
     const user = userAuth.verifyEmail(req.body?.token);
