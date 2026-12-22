@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
 import { createLimiter } from './limiter.js';
 import { emailTemplate } from './mailer.js';
 
@@ -22,10 +23,6 @@ const COMMON = new Set(['password', '12345678', '123456789', '1234567890', 'qwer
 const sha = (v) => crypto.createHash('sha256').update(String(v)).digest('base64url');
 const random = (n = 32) => crypto.randomBytes(n).toString('base64url');
 const fail = (message, status = 400, code) => Object.assign(new Error(message), { status, code });
-// Recovery codes reset a forgotten password without any mail service. No look-alike characters (0/O, 1/I).
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const newRecoveryCode = () => Array.from({ length: 16 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('').match(/.{4}/g).join('-');
-const codeHash = (v) => sha(String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
 const normEmail = (v) => String(v || '').trim().toLowerCase();
 const isEmail = (v) => v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 
@@ -75,7 +72,7 @@ export function passwordProblems(password, identifier = '') {
 }
 
 export function createUserAuth(dataDir, options = {}) {
-  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch, ownerResetCode = '', codeMailer = null } = options;
+  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch, ownerResetCode = '' } = options;
   // The person running the server can reset anyone's password with this. A short one is ignored: it could be guessed.
   const ownerHash = String(ownerResetCode).trim().length >= 16 ? sha(String(ownerResetCode).trim()) : '';
   const usersFile = path.join(dataDir, 'users.json');
@@ -189,9 +186,6 @@ export function createUserAuth(dataDir, options = {}) {
     };
     const needsVerification = !legacy && mailOn;
     // Shown once, at sign-up. Only its hash is kept.
-    // Not needed when a code can be emailed.
-    const recoveryCode = needsVerification || codeMailer ? undefined : newRecoveryCode();
-    if (recoveryCode) user.recoveryHash = codeHash(recoveryCode);
     if (needsVerification) {
       const token = issueToken(user, 'verify', DAY);
       list.push(user);
@@ -201,7 +195,7 @@ export function createUserAuth(dataDir, options = {}) {
     }
     list.push(user);
     saveUsers(list);
-    return { user: view(user), needsVerification: false, recoveryCode };
+    return { user: view(user), needsVerification: false };
   }
 
   async function login(input, ctx = {}) {
@@ -254,89 +248,123 @@ export function createUserAuth(dataDir, options = {}) {
     endAllSessions(user.id);
   }
 
-  /** Forgot password without email: the recovery code (or the server owner's code) proves it. Each recovery code works once. */
-  async function recover(input, ctx = {}) {
-    const email = normEmail(input.email);
-    limiter.hit(`recover-ip:${ctx.ip}`, 10, 60 * 60_000);
-    limiter.hit(`recover:${email}`, 5, 60 * 60_000, 'Too many wrong tries for this account. Wait an hour.');
-    const problems = passwordProblems(input.password, email);
-    if (problems.length) throw fail(problems.join('. '));
-    const list = users();
-    const user = list.find((u) => u.email === email || u.username === email);
-    const given = Buffer.from(codeHash(input.code));
-    const expected = Buffer.from(user?.recoveryHash || codeHash(random()));
-    // One answer for a wrong email and a wrong code.
-    const own = crypto.timingSafeEqual(given, expected) && !!user?.recoveryHash;
-    const byOwner = !!ownerHash && crypto.timingSafeEqual(Buffer.from(sha(String(input.code || '').trim())), Buffer.from(ownerHash));
-    if (!user || !(own || byOwner)) throw fail('That email and code do not match.', 400);
-    // After an owner reset the person's own code stays as it was, so the owner never sees one of theirs.
-    const recoveryCode = own ? newRecoveryCode() : undefined;
-    if (recoveryCode) user.recoveryHash = codeHash(recoveryCode);
-    if (byOwner) user.emailVerified = true;
-    user.salt = random(16);
-    user.passwordHash = await hash(input.password, user.salt);
-    saveUsers(list);
-    endAllSessions(user.id);
-    limiter.clear(`recover:${email}`);
-    limiter.clear(`login:${email}`);
-    return { recoveryCode };
+  // ---- forgot password with a passkey (fingerprint, face or device PIN). The private key never leaves the person's device.
+  const challenges = new Map();
+  function keepChallenge(key, value) {
+    for (const [k, v] of challenges) if (v.expires < Date.now()) challenges.delete(k);
+    if (challenges.size > 2000) throw fail('Too many requests at once. Try again in a minute.', 429);
+    challenges.set(key, { ...value, expires: Date.now() + 5 * 60_000 });
   }
-  /** A signed-in person makes (or replaces) their code. The password is asked, so a borrowed screen is not enough. */
-  async function makeRecoveryCode(id, password) {
+  /** Each challenge is handed out once: taking it removes it, whether or not the check then passes. */
+  function takeChallenge(key) {
+    const found = challenges.get(key);
+    challenges.delete(key);
+    return found && found.expires > Date.now() ? found : null;
+  }
+  /** The site's own address. A passkey made for it works nowhere else. */
+  function site(ctx) {
+    try { const u = new URL(publicUrl || ctx.origin); return { origin: u.origin, rpID: u.hostname }; } catch { throw fail('The server has no public address set (PUBLIC_URL), so passkeys cannot be used.', 503); }
+  }
+
+  async function passkeyOptions(id, password, ctx = {}) {
+    const u = byId(id);
+    if (!u) throw fail('Account not found', 404);
+    limiter.hit(`passkey:${id}`, 8, 15 * 60_000);
+    // A borrowed screen must not be enough to add a way back into the account.
+    if (u.passwordHash && !(await checkHash(password, u))) throw fail('Your password is not right', 400);
+    const options = await generateRegistrationOptions({
+      rpName: 'TaskFixer', rpID: site(ctx).rpID, userName: u.email || u.username, userID: new TextEncoder().encode(u.id),
+      userDisplayName: u.name || u.email || u.username, attestationType: 'none',
+      excludeCredentials: (u.passkeys || []).map((k) => ({ id: k.id, transports: k.transports })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+    });
+    keepChallenge(`add:${id}`, { challenge: options.challenge });
+    return options;
+  }
+  async function addPasskey(id, response, ctx = {}) {
+    const pending = takeChallenge(`add:${id}`);
+    if (!pending) throw fail('That took too long. Try again.');
+    const { origin, rpID } = site(ctx);
+    const result = await verifyRegistrationResponse({ response, expectedChallenge: pending.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true }).catch(() => null);
+    if (!result?.verified) throw fail('The passkey could not be verified.');
+    const { credential } = result.registrationInfo;
     const list = users();
     const u = list.find((x) => x.id === id);
     if (!u) throw fail('Account not found', 404);
-    limiter.hit(`code:${id}`, 8, 15 * 60_000);
-    if (u.passwordHash && !(await checkHash(password, u))) throw fail('Your password is not right', 400);
-    const recoveryCode = newRecoveryCode();
-    u.recoveryHash = codeHash(recoveryCode);
+    const key = { id: credential.id, publicKey: Buffer.from(credential.publicKey).toString('base64url'), counter: credential.counter, transports: credential.transports || [], createdAt: new Date().toISOString() };
+    u.passkeys = [...(u.passkeys || []).filter((k) => k.id !== key.id), key].slice(-5);
     saveUsers(list);
-    return { recoveryCode };
+  }
+  async function removePasskeys(id, password) {
+    const list = users();
+    const u = list.find((x) => x.id === id);
+    if (!u) throw fail('Account not found', 404);
+    limiter.hit(`passkey:${id}`, 8, 15 * 60_000);
+    if (u.passwordHash && !(await checkHash(password, u))) throw fail('Your password is not right', 400);
+    delete u.passkeys;
+    saveUsers(list);
   }
 
-  // ---- forgot password with a 6-digit code by email
-  async function sendCode(emailInput, ctx = {}) {
-    if (!codeMailer) throw fail('Emailed codes are not set up on this server.', 503);
-    limiter.hit(`mailcode-ip:${ctx.ip}`, 10, 60 * 60_000);
-    const email = normEmail(emailInput);
-    if (!isEmail(email)) throw fail('Enter a valid email address');
-    limiter.hit(`mailcode:${email}`, 3, 60 * 60_000, 'Too many codes were asked for. Wait an hour.');
-    limiter.hit(`mailcode-day:${email}`, 8, DAY, 'Too many codes were asked for today. Try again tomorrow.');
-    const list = users();
-    const user = list.find((u) => u.email === email);
-    if (!user) return; // The same answer whether or not the address has an account.
-    const code = String(crypto.randomInt(1_000_000)).padStart(6, '0');
-    const salt = random(16);
-    user.mailCode = { salt, hash: sha(`${salt}:${code}`), expires: Date.now() + 10 * 60_000, tries: 0 };
-    saveUsers(list);
-    // Not awaited, so the answer takes as long for an unknown address.
-    codeMailer.send(email, code).catch((err) => console.error('reset code mail:', err.message));
+  /** No email is asked here, and no key list is returned, so this says nothing about who has an account. */
+  async function passkeyResetOptions(ctx = {}) {
+    limiter.hit(`pkreset-ip:${ctx.ip}`, 30, 60 * 60_000);
+    const options = await generateAuthenticationOptions({ rpID: site(ctx).rpID, userVerification: 'required' });
+    keepChallenge(`reset:${options.challenge}`, {});
+    return options;
   }
-  async function resetWithCode(input, ctx = {}) {
-    limiter.hit(`coderesets-ip:${ctx.ip}`, 30, 60 * 60_000);
+  async function passkeyReset(input, ctx = {}) {
+    limiter.hit(`pkreset-ip:${ctx.ip}`, 30, 60 * 60_000);
     const email = normEmail(input.email);
     const problems = passwordProblems(input.password, email);
     if (problems.length) throw fail(problems.join('. '));
-    const wrong = () => fail('That code is not right or has expired. Ask for a new one.', 400);
-    const passwordSalt = random(16);
-    const passwordHash = await hash(input.password, passwordSalt);
-    // Read after the slow step, so tries made at the same moment cannot share one count.
+    const response = input.response || {};
+    let challenge = '';
+    try { challenge = JSON.parse(Buffer.from(response.response.clientDataJSON, 'base64url').toString('utf8')).challenge; } catch { /* refused below */ }
+    if (!takeChallenge(`reset:${challenge}`)) throw fail('That check expired or was already used. Try again.');
+    const wrong = () => fail('That passkey does not match this email.');
+    const owner = users().find((u) => u.email === email || u.username === email);
+    const key = owner?.passkeys?.find((k) => k.id === response.id);
+    if (!key) throw wrong();
+    const { origin, rpID } = site(ctx);
+    const result = await verifyAuthenticationResponse({
+      response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
+      credential: { id: key.id, publicKey: new Uint8Array(Buffer.from(key.publicKey, 'base64url')), counter: key.counter, transports: key.transports },
+    }).catch(() => null);
+    if (!result?.verified) throw wrong();
+    const salt = random(16);
+    const passwordHash = await hash(input.password, salt);
     const list = users();
-    const user = list.find((u) => u.email === email);
-    const saved = user?.mailCode;
-    if (!saved || saved.expires < Date.now() || saved.tries >= 5) throw wrong();
-    const given = sha(`${saved.salt}:${String(input.code || '').replace(/\D/g, '')}`);
-    if (!crypto.timingSafeEqual(Buffer.from(given), Buffer.from(saved.hash))) {
-      saved.tries += 1;
-      saveUsers(list);
-      throw wrong();
-    }
-    delete user.mailCode;
-    user.salt = passwordSalt;
+    const user = list.find((u) => u.id === owner.id);
+    const saved = user?.passkeys?.find((k) => k.id === key.id);
+    if (!saved) throw wrong();
+    saved.counter = result.authenticationInfo.newCounter;
+    user.salt = salt;
+    user.passwordHash = passwordHash;
+    saveUsers(list);
+    endAllSessions(user.id);
+    limiter.clear(`login:${email}`);
+  }
+
+  /** Only while the server owner has set OWNER_RESET_CODE; without it this is off. */
+  async function ownerResetPassword(input, ctx = {}) {
+    if (!ownerHash) throw fail('This is not set up on this server.', 503);
+    const email = normEmail(input.email);
+    limiter.hit(`owner-ip:${ctx.ip}`, 10, 60 * 60_000);
+    limiter.hit(`owner:${email}`, 5, 60 * 60_000, 'Too many wrong tries for this account. Wait an hour.');
+    const problems = passwordProblems(input.password, email);
+    if (problems.length) throw fail(problems.join('. '));
+    const given = Buffer.from(sha(String(input.code || '').trim()));
+    const salt = random(16);
+    const passwordHash = await hash(input.password, salt);
+    const list = users();
+    const user = list.find((u) => u.email === email || u.username === email);
+    if (!crypto.timingSafeEqual(given, Buffer.from(ownerHash)) || !user) throw fail('That email and code do not match.');
+    user.salt = salt;
     user.passwordHash = passwordHash;
     user.emailVerified = true;
     saveUsers(list);
     endAllSessions(user.id);
+    limiter.clear(`owner:${email}`);
     limiter.clear(`login:${email}`);
   }
 
@@ -364,7 +392,7 @@ export function createUserAuth(dataDir, options = {}) {
     const u = byId(id);
     if (!u) throw fail('Account not found', 404);
     return {
-      ...view(u), emailVerified: !!u.emailVerified, hasPassword: !!u.passwordHash, hasRecoveryCode: !!u.recoveryHash, google: !!u.googleSub, createdAt: u.createdAt,
+      ...view(u), emailVerified: !!u.emailVerified, hasPassword: !!u.passwordHash, passkeys: (u.passkeys || []).length, google: !!u.googleSub, createdAt: u.createdAt,
       sessions: sessions().filter((s) => s.userId === id).sort((a, b) => b.last - a.last).map((s) => ({ id: s.id, agent: s.agent, created: s.created, last: s.last, current: s.id === currentSession })),
     };
   }
@@ -456,8 +484,8 @@ export function createUserAuth(dataDir, options = {}) {
   }
 
   return {
-    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, ownerReset: !!ownerHash, emailCode: !!codeMailer,
-    register, login, forgot, reset, recover, makeRecoveryCode, sendCode, resetWithCode, verifyEmail, resend,
+    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, ownerReset: !!ownerHash,
+    register, login, forgot, reset, passkeyOptions, addPasskey, removePasskeys, passkeyResetOptions, passkeyReset, ownerResetPassword, verifyEmail, resend,
     createSession, readSession, setCookie, clearCookie, endSession,
     profile, updateName, changePassword, revokeOthers, deleteAccount,
     googleStart, googleFinish, clearOauthCookie: (res) => res.append('Set-Cookie', `${OAUTH_COOKIE}=; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`),

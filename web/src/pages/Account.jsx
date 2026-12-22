@@ -3,6 +3,7 @@ import { BadgeCheck, LogOut, MonitorSmartphone, ShieldAlert, Trash2 } from 'luci
 import { api, useApi } from '../api.js';
 import { Action, Card, Field, Notice } from '../components/ui.jsx';
 import { strengthOf } from './Auth.jsx';
+import { addPasskey, passkeysSupported } from '../passkeys.js';
 
 const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const device = (agent = '') => {
@@ -20,7 +21,6 @@ export default function Account({ onLogout, onProfile }) {
   const [deleteText, setDeleteText] = useState('');
   const [saved, setSaved] = useState('');
   const [codePw, setCodePw] = useState('');
-  const [code, setCode] = useState('');
   if (error) return <Notice tone="danger">Your account could not be loaded. {error}</Notice>;
   if (!me) return <div className="skeleton skeleton--card" aria-busy="true" aria-label="Loading your account" />;
   const shownName = name ?? me.name;
@@ -53,11 +53,14 @@ export default function Account({ onLogout, onProfile }) {
         <Action disabled={!pw.next || (me.hasPassword && !pw.current)} onClick={async () => { await api('/account/password', { current: pw.current, next: pw.next }); setPw({ current: '', next: '' }); await reload(); note('Your password was changed.'); }}>Update password</Action>
       </Card>
 
-      <Card title="Recovery code">
-        <p className="muted">{me.hasRecoveryCode ? 'You have a recovery code. Making a new one stops the old one working.' : 'Make a recovery code now. Without it, a forgotten password cannot be reset.'}</p>
+      <Card title="Passkey for password recovery">
+        <p className="muted">{me.passkeys ? `You have ${me.passkeys} passkey${me.passkeys > 1 ? 's' : ''}. If you forget your password, use it on the sign-in page.` : 'Add a passkey (fingerprint, face or device PIN). Without one, a forgotten password cannot be reset.'}</p>
+        {!passkeysSupported() && <Notice tone="warn">This browser does not support passkeys.</Notice>}
         {me.hasPassword && <Field label="Your password"><input type="password" value={codePw} onChange={(e) => setCodePw(e.target.value)} autoComplete="current-password" /></Field>}
-        {code && <Notice tone="warn">Save this now, it is shown only once: <strong style={{ fontFamily: 'monospace', userSelect: 'all' }}>{code}</strong></Notice>}
-        <Action disabled={me.hasPassword && !codePw} onClick={async () => { const res = await api('/account/recovery', { password: codePw }); setCode(res.recoveryCode); setCodePw(''); await reload(); }}>{me.hasRecoveryCode ? 'Make a new code' : 'Make recovery code'}</Action>
+        <div className="row">
+          <Action disabled={!passkeysSupported() || (me.hasPassword && !codePw)} onClick={async () => { await addPasskey(codePw); setCodePw(''); await reload(); note('Passkey added.'); }}>Add a passkey</Action>
+          {me.passkeys > 0 && <Action variant="secondary" disabled={me.hasPassword && !codePw} confirm="Remove all passkeys? You will not be able to reset a forgotten password until you add one again." onClick={async () => { await api('/account/passkey/remove', { password: codePw }); setCodePw(''); await reload(); note('Passkeys removed.'); }}>Remove passkeys</Action>}
+        </div>
       </Card>
 
       <Card title="Where you are signed in" actions={me.sessions.length > 1 && (

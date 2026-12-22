@@ -33,9 +33,9 @@ export function desktopDir(env = process.env, home = os.homedir()) {
 /** True on a hosted server (the Docker image sets HOST=0.0.0.0): settings come from the host's environment variables. */
 export const isHosted = (env = process.env) => env.HOST === '0.0.0.0';
 
-const HOSTED_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS', 'OWNER_RESET_CODE', 'MAIL_SCRIPT_URL', 'MAIL_SCRIPT_KEY'];
+const HOSTED_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS', 'OWNER_RESET_CODE'];
 // Secrets are taken out of process.env once read, so commands run for a project (npm, git, node) never inherit them.
-const SECRET_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE', 'OWNER_RESET_CODE', 'MAIL_SCRIPT_URL', 'MAIL_SCRIPT_KEY'];
+const SECRET_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE', 'OWNER_RESET_CODE'];
 
 export function loadConfig(overrides = {}) {
   const hosted = isHosted();
@@ -71,8 +71,6 @@ export function loadConfig(overrides = {}) {
     trustProxyHops: Math.max(1, Number(env.TRUST_PROXY_HOPS) || 1),
     signupCode: env.SIGNUP_CODE || '',
     ownerResetCode: env.OWNER_RESET_CODE || '',
-    mailScriptUrl: env.MAIL_SCRIPT_URL || '',
-    mailScriptKey: env.MAIL_SCRIPT_KEY || '',
     allowedOrigins: String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean),
     // The model is fixed to Sonnet 5.5; a different AI_MODEL in .env is reported on the Settings page, not used.
     aiModel: env.AI_MODEL || 'claude-sonnet-5-5',
