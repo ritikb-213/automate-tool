@@ -120,12 +120,12 @@ export function createApp(config, overrides = {}) {
     const uNoteSignIn = (key, needsSignIn) => uSavePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (uPlatform(key).connected || uPlatform(key).expired) });
     const uPlatformFor = (url) => PLATFORMS.find((p) => { const home = uPlatform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
     const claudeProvider = localProvider || createUserProvider(config, dataDir, () => uSettings.read().aiMode || 'login');
-    const claudeUsable = async () => {
+    const claudeUsable = async (status = () => claudeProvider.status?.()) => {
       if (!allowRemote && !uSettings.read().claudeConnected) return false;
-      return !!((await claudeProvider.status?.()) ?? { signedIn: true }).signedIn;
+      return !!((await status()) ?? { signedIn: true }).signedIn;
     };
     // Gemini answers by default; Claude (if connected) is an optional extra and the backup.
-    const uProvider = createAiRouter({ claude: claudeProvider, gemini: geminiEngine, claudeUsable, preferred: () => (uSettings.read().aiPreferred === 'claude' ? 'claude' : 'gemini') });
+    const uProvider = createAiRouter({ claude: claudeProvider, gemini: geminiEngine, claudeUsable, preferred: () => (uSettings.read().aiPreferred === 'claude' ? 'claude' : 'gemini'), statusTtlMs: overrides.provider ? 0 : (allowRemote ? 20_000 : 2_000) });
     const uRequireClaude = async () => {
       if (!(await uProvider.info()).ready) throw new Error('No AI engine is ready. Add GEMINI_API_KEY (a free Google Gemini key) in the server\'s environment variables, or connect Claude (optional).');
     };

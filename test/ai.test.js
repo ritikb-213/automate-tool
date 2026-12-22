@@ -66,3 +66,16 @@ test('app: with Claude signed out, the state reports Gemini as the ready engine'
     assert.equal(state.claude.connected, false);
   } finally { server.close(); await close(); }
 });
+
+test('router: the Claude sign-in check is shared and kept briefly, and dropped on sign-in or out', async () => {
+  let asked = 0;
+  const claude = { name: 'Claude', status: async () => { asked += 1; await new Promise((r) => setTimeout(r, 20)); return { signedIn: false }; }, signIn: async () => {}, signOut: async () => {} };
+  const router = createAiRouter({ claude, gemini: fake('G', 'x'), claudeUsable: async (st) => !!(await st()).signedIn, statusTtlMs: 60_000 });
+  await Promise.all([router.status(), router.status(), router.info(), router.info()]);
+  assert.equal(asked, 1, 'parallel asks share one check');
+  await router.info();
+  assert.equal(asked, 1, 'a recent answer is reused');
+  await router.signOut();
+  await router.status();
+  assert.equal(asked, 2, 'signing in or out drops the saved answer');
+});

@@ -175,21 +175,31 @@ export function createUserProvider(config, dataDir, readMode) {
  * If the first engine is missing or fails (quota, outage, signed out), the next one answers, so work never stops
  * just because one engine is unavailable. `claude` is the Claude provider (it keeps the Claude sign-in methods).
  */
-export function createAiRouter({ claude, gemini, claudeUsable, preferred = () => 'gemini' }) {
+export function createAiRouter({ claude, gemini, claudeUsable, preferred = () => 'gemini', statusTtlMs = 0 }) {
   const state = { last: '', fellBack: false, lastError: '' };
+  // Asking Claude Code whether it is signed in starts a program, which is slow on a small server and was done on every
+  // page refresh. The answer is kept briefly (and dropped at once when signing in or out), and parallel asks share one.
+  const cache = { at: 0, value: null, pending: null };
+  const forget = () => { cache.at = 0; cache.value = null; };
+  const status = (...a) => {
+    if (!statusTtlMs) return claude.status?.(...a);
+    if (cache.value && Date.now() - cache.at < statusTtlMs) return Promise.resolve(cache.value);
+    cache.pending ??= Promise.resolve(claude.status?.(...a)).then((v) => { cache.value = v; cache.at = Date.now(); return v; }).finally(() => { cache.pending = null; });
+    return cache.pending;
+  };
   const engines = async () => {
     const list = [];
     if (gemini?.configured()) list.push({ id: 'gemini', provider: gemini });
-    if (await claudeUsable().catch(() => false)) list.push({ id: 'claude', provider: claude });
+    if (await claudeUsable(status).catch(() => false)) list.push({ id: 'claude', provider: claude });
     if (preferred() === 'claude') list.reverse();
     return list;
   };
   return {
     get name() { return claude.name; },
-    status: (...a) => claude.status?.(...a),
-    signIn: (...a) => claude.signIn(...a),
-    submitCode: (...a) => claude.submitCode?.(...a),
-    signOut: (...a) => claude.signOut?.(...a),
+    status,
+    signIn: async (...a) => { forget(); try { return await claude.signIn(...a); } finally { forget(); } },
+    submitCode: async (...a) => { forget(); try { return await claude.submitCode?.(...a); } finally { forget(); } },
+    signOut: async (...a) => { forget(); try { return await claude.signOut?.(...a); } finally { forget(); } },
     gemini,
     /** What would answer a request right now. */
     async info() {
