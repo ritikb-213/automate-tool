@@ -90,7 +90,7 @@ export default function SignIns({ state, reload }) {
     <>
       <h1 className="page-title">Sign-ins</h1>
       {state.hosted && state.platformsReady === false && (
-        <Notice tone="warn">Still to sign in: <strong>{state.missingPlatforms.join(', ')}</strong>. Your sign-in in your own Chrome cannot be used here, so sign in once below. The rest of TaskFixer stays usable meanwhile.</Notice>
+        <Notice tone="warn"><div>Still to sign in: <strong>{state.missingPlatforms.join(', ')}</strong>. Your sign-in in your own Chrome cannot be used here, so sign in once below. The rest of TaskFixer stays usable meanwhile.</div></Notice>
       )}
       <p className="muted">Separate sign-ins. Each is saved with your account, works for every project, and is asked again only if it expires or you log out.</p>
 

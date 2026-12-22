@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ExternalLink, UserRoundPlus } from 'lucide-react';
 import { api } from '../api.js';
 import { Action, CONNECTION, Field, Notice } from './ui.jsx';
+import BrowserView from './BrowserView.jsx';
 
 /** Login, Use Another Account and Log out for one platform. Its own login page opens in a separate window. */
 export default function PlatformLogin({ platform, reload, hosted = false }) {

@@ -104,7 +104,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
           </div>
         </header>
         <main className={`layout__main layout__main--${page || 'dashboard'}`}>
-          {missing.length > 0 && page !== 'signins' && <div className="notice notice--warn" role="status">Not signed in yet: <strong>{missing.join(', ')}</strong>. <a href="#/signins">Open Sign-ins</a> to read tickets from them. Everything else works meanwhile.</div>}
+          {missing.length > 0 && page !== 'signins' && <div className="notice notice--warn" role="status"><div>Not signed in yet: <strong>{missing.join(', ')}</strong>. <a href="#/signins">Open Sign-ins</a> to read tickets from them. Everything else works meanwhile.</div></div>}
           {state?.storage?.warning && <div className="notice notice--warn" role="alert"><strong>Your data is not being kept.</strong> {state.storage.warning}</div>}
           {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}
           {views[page] || <Dashboard {...shared} />}
