@@ -14,6 +14,7 @@ import { findBrowser } from './browser/normalWindow.js';
 import { openInVsCode, vsCodeCandidates } from './editor.js';
 import { createProvider, createUserProvider, createAiRouter, MODEL, EFFORT } from './ai/provider.js';
 import { geminiProvider } from './ai/gemini.js';
+import { createAsanaApi, ASANA_HOME } from './platforms/asanaApi.js';
 import { SYSTEM, CHAT, TICKET, TICKET_CHAT, wrap, parseJson } from './ai/prompts.js';
 import { parseFigmaUrl } from './figma/figma.js';
 import { createPipeline, touchedPaths } from './workflow/pipeline.js';
@@ -91,6 +92,23 @@ export function createApp(config, overrides = {}) {
     const uSettings = createSettings(dataDir);
     const uBrowser = createBrowser(dataDir);
     const uTrackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(dataDir, allowRemote ? { profileName: `platform-${p.key}`, remoteSignIn: true } : { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
+    // Asana can be connected with the person's own access token (official API) instead of a browser sign-in.
+    const asanaApi = createAsanaApi(dataDir, { fetchImpl: overrides.asanaFetch });
+    const asanaBrowser = uTrackers.asana;
+    uTrackers.asana = {
+      ...asanaBrowser,
+      api: asanaApi,
+      async readUrl(url, options) {
+        if (!asanaApi.hasToken()) return asanaBrowser.readUrl(url, options);
+        const result = await asanaApi.check();
+        return { title: 'Asana', text: result.ok ? `Connected to Asana through its API as ${result.name}.` : '', url, links: [], needsSignIn: !result.ok };
+      },
+      async readTaskPage(url, outDir) {
+        if (!asanaApi.hasToken()) return asanaBrowser.readTaskPage(url, outDir);
+        return asanaApi.readTask(url, outDir);
+      },
+      async forget() { asanaApi.remove(); return asanaBrowser.forget(); },
+    };
     const uSpaces = { site: uBrowser, ...uTrackers };
     const uPlatform = (key) => {
       const known = PLATFORMS.find((p) => p.key === key);
@@ -191,6 +209,12 @@ export function createApp(config, overrides = {}) {
   async function readList(key) {
     const { name, url } = platform(key);
     if (!url) throw new Error(`Enter the ${name} address first.`);
+    if (trackers[key].api?.hasToken()) {
+      const apiItems = mark((await trackers[key].api.listTasks()).map((t) => ({ ...t, platform: key })));
+      noteSignIn(key, false);
+      found = [...found.filter((t) => t.platform !== key), ...apiItems];
+      return apiItems;
+    }
     const page = await trackers[key].readUrl(url);
     noteSignIn(key, page.needsSignIn);
     if (page.needsSignIn) throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
@@ -375,7 +399,7 @@ export function createApp(config, overrides = {}) {
       platforms: PLATFORMS.map((p) => {
         const saved = platform(p.key);
         const { signingIn, phase, error } = signIns[p.key];
-        return { ...saved, signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
+        return { ...saved, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
       platformsReady: !missingPlatforms().length, missingPlatforms: missingPlatforms(),
@@ -506,6 +530,18 @@ export function createApp(config, overrides = {}) {
       signIns[key].signingIn = false;
       throw err;
     }
+  }));
+  // Asana through the person's own access token: checked with Asana before it is saved, never returned to the page.
+  app.post('/api/platforms/asana/token', handle(async (req) => {
+    const info = await trackers.asana.api.connect(req.body.token);
+    savePlatform('asana', { url: platform('asana').url || ASANA_HOME, connected: true, expired: false });
+    signIns.asana.error = '';
+    return { ok: true, name: info.name };
+  }));
+  app.post('/api/platforms/asana/token/remove', handle((req) => {
+    approved(req);
+    trackers.asana.api.remove();
+    savePlatform('asana', { connected: false, expired: false });
   }));
   app.post('/api/platforms/:key/disconnect', handle(async (req) => {
     approved(req);
