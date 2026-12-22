@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
+import { Lock, ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
 import Logo from './components/Logo.jsx';
 import { api, useApi } from './api.js';
 import Auth from './pages/Auth.jsx';
@@ -17,7 +17,7 @@ import Settings from './pages/Settings.jsx';
 
 const NAV = [
   ['', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderOpen], ['tasks', 'Tickets', ClipboardList],
-  ['chat', 'Claude Chat', MessageSquare], ['inspect', 'Website Inspection', Globe], ['reports', 'Reports', FileCheck2], ['signins', 'Sign-ins', KeyRound], ['settings', 'Settings', Cog],
+  ['chat', 'AI Chat', MessageSquare], ['inspect', 'Website Inspection', Globe], ['reports', 'Reports', FileCheck2], ['signins', 'Sign-ins', KeyRound], ['settings', 'Settings', Cog],
 ];
 const NAV_GROUPS = [['Workspace', ['', 'projects', 'tasks', 'chat']], ['Review', ['inspect', 'reports']], ['Setup', ['signins', 'settings', 'account']]];
 const ACCOUNT_NAV = ['account', 'Account', UserRound];
@@ -64,7 +64,8 @@ function MainApp({ auth, onLogout, refreshProfile }) {
   // Hosted: the app stays locked on the Sign-ins page until Asana, OpusMaker and DD Ticket are all signed in
   // (Claude being connected or not makes no difference).
   const locked = !!state?.hosted && state.platformsReady === false;
-  useEffect(() => { if (locked && page !== 'signins' && page !== 'account') window.location.hash = '#/signins'; }, [locked, page]);
+  const OPEN_WHILE_LOCKED = ['signins', 'settings', 'account'];
+  useEffect(() => { if (locked && !OPEN_WHILE_LOCKED.includes(page)) window.location.hash = '#/signins'; }, [locked, page]);
   const views = {
     projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
     account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
@@ -77,12 +78,15 @@ function MainApp({ auth, onLogout, refreshProfile }) {
         {NAV_GROUPS.map(([group, paths]) => (
           <div key={group} className="layout__group">
             <span className="layout__label">{group}</span>
-            {[...NAV, ACCOUNT_NAV].filter(([path]) => paths.includes(path) && (path !== 'account' || auth?.authRequired)).map(([path, label, Icon]) => (
-              <a key={path} aria-label={label} title={label} href={`#/${locked && !['signins', 'account'].includes(path) ? 'signins' : path}`} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
-                <Icon size={17} strokeWidth={1.9} /> <span>{label}</span>
-                {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
-              </a>
-            ))}
+            {[...NAV, ACCOUNT_NAV].filter(([path]) => paths.includes(path) && (path !== 'account' || auth?.authRequired)).map(([path, label, Icon]) => {
+              const shut = locked && !OPEN_WHILE_LOCKED.includes(path);
+              return (
+                <a key={path} aria-label={label} title={shut ? 'Locked: sign in to Asana, OpusMaker and DD Ticket first (Sign-ins page)' : label} href={`#/${shut ? 'signins' : path}`} aria-disabled={shut || undefined} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}${shut ? ' layout__link--locked' : ''}`}>
+                  {shut ? <Lock size={17} strokeWidth={1.9} /> : <Icon size={17} strokeWidth={1.9} />} <span>{label}</span>
+                  {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
+                </a>
+              );
+            })}
           </div>
         ))}
         <span className="layout__note">Nothing is changed, uploaded or published without your approval.</span>
@@ -108,7 +112,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
         <main className={`layout__main layout__main--${page || 'dashboard'}`}>
           {state?.storage?.warning && <div className="notice notice--warn" role="alert"><strong>Your data is not being kept.</strong> {state.storage.warning}</div>}
           {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}
-          {locked && page !== 'signins' && page !== 'account' ? <SignIns {...shared} /> : (views[page] || <Dashboard {...shared} />)}
+          {locked && !OPEN_WHILE_LOCKED.includes(page) ? <SignIns {...shared} /> : (views[page] || <Dashboard {...shared} />)}
         </main>
       </div>
     </div>

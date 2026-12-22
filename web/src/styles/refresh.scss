@@ -383,3 +383,7 @@
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme] .status::before { animation: none !important; }
 }
+
+/* Menu items that wait for the three platform sign-ins. */
+:root[data-theme] .layout__link--locked { opacity: .55; cursor: not-allowed; }
+:root[data-theme] .layout__link--locked:hover { opacity: .75; }
