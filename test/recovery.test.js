@@ -5,33 +5,41 @@ import os from 'node:os';
 import path from 'node:path';
 import { createUserAuth } from '../server/auth/users.js';
 
-const make = (options) => createUserAuth(fs.mkdtempSync(path.join(os.tmpdir(), 'tf-pk-')), { publicUrl: 'https://tf.example.com', ...options });
+const PW = 'N3w-password!';
+const ctx = { ip: '1' };
+/** Signs "a browser" in and returns the request it would send next time. */
+function remember(auth, id) {
+  let cookie = '';
+  auth.trustDevice({ append: (_, v) => { cookie = v.split(';')[0]; } }, id, { headers: {} });
+  return { headers: { cookie } };
+}
 
-test('a passkey reset needs a fresh challenge and a passkey on that account, and reveals nothing about accounts', async () => {
-  const auth = make();
-  const { user } = await auth.register({ email: 'sam@example.com', password: 'Str0ng-pass!' }, { ip: '1' });
-  const options = await auth.passkeyResetOptions({ ip: '1' });
-  assert.equal(options.rpId, 'tf.example.com');
-  assert.equal(options.userVerification, 'required');
-  assert.ok(!options.allowCredentials?.length);
-  const fake = (challenge) => ({ id: 'nope', response: { clientDataJSON: Buffer.from(JSON.stringify({ challenge })).toString('base64url') } });
-  for (const email of ['sam@example.com', 'nobody@example.com']) {
-    const { challenge } = await auth.passkeyResetOptions({ ip: '1' });
-    await assert.rejects(auth.passkeyReset({ email, password: 'N3w-password!', response: fake(challenge) }, { ip: '1' }), /does not match/);
-    await assert.rejects(auth.passkeyReset({ email, password: 'N3w-password!', response: fake(challenge) }, { ip: '1' }), /already used/);
-  }
-  await assert.rejects(auth.passkeyReset({ email: 'sam@example.com', password: 'N3w-password!', response: fake('made-up') }, { ip: '1' }), /expired/);
-  await assert.rejects(auth.passkeyOptions(user.id, 'wrong', { ip: '1' }), /not right/);
-  assert.ok(await auth.login({ identifier: 'sam@example.com', password: 'Str0ng-pass!' }, { ip: '1' }));
+test('a reset code is given only to a remembered browser, and works once', async () => {
+  const auth = createUserAuth(fs.mkdtempSync(path.join(os.tmpdir(), 'tf-code-')));
+  const { user } = await auth.register({ email: 'sam@example.com', password: 'Str0ng-pass!' }, ctx);
+  const mine = remember(auth, user.id);
+  const stranger = { headers: {} };
+  assert.equal(auth.deviceCode('sam@example.com', stranger, ctx), null);
+  assert.equal(auth.deviceCode('nobody@example.com', mine, ctx), null);
+  const code = auth.deviceCode('sam@example.com', mine, ctx);
+  assert.match(code, /^\d{6}$/);
+  const input = { email: 'sam@example.com', code, password: PW };
+  await assert.rejects(auth.deviceReset(input, stranger, ctx), /expired/);
+  await auth.deviceReset(input, mine, ctx);
+  await assert.rejects(auth.deviceReset(input, mine, ctx), /expired/);
+  assert.ok(await auth.login({ identifier: 'sam@example.com', password: PW }, ctx));
+  assert.equal(auth.deviceCode('sam@example.com', mine, ctx), null);
 });
 
-test('the owner reset exists only with a long code', async () => {
-  const off = make({ ownerResetCode: 'short' });
-  assert.equal(off.ownerReset, false);
-  await assert.rejects(off.ownerResetPassword({ email: 'a@example.com', code: 'short', password: 'N3w-password!' }, { ip: '1' }), /not set up/);
-  const on = make({ ownerResetCode: 'owner-Secret-0123456789' });
-  await on.register({ email: 'a@example.com', password: 'Str0ng-pass!' }, { ip: '1' });
-  await assert.rejects(on.ownerResetPassword({ email: 'a@example.com', code: 'wrong', password: 'N3w-password!' }, { ip: '1' }), /do not match/);
-  await on.ownerResetPassword({ email: 'a@example.com', code: 'owner-Secret-0123456789', password: 'N3w-password!' }, { ip: '1' });
-  assert.ok(await on.login({ identifier: 'a@example.com', password: 'N3w-password!' }, { ip: '1' }));
+test('wrong codes run out and old codes expire', async (t) => {
+  const auth = createUserAuth(fs.mkdtempSync(path.join(os.tmpdir(), 'tf-code-')));
+  const { user } = await auth.register({ email: 'sam@example.com', password: 'Str0ng-pass!' }, ctx);
+  const mine = remember(auth, user.id);
+  const code = auth.deviceCode('sam@example.com', mine, ctx);
+  const wrong = code === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++) await assert.rejects(auth.deviceReset({ email: 'sam@example.com', code: wrong, password: PW }, mine, ctx), /not right/);
+  await assert.rejects(auth.deviceReset({ email: 'sam@example.com', code, password: PW }, mine, ctx), /expired/);
+  const next = auth.deviceCode('sam@example.com', mine, ctx);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 60_000 });
+  await assert.rejects(auth.deviceReset({ email: 'sam@example.com', code: next, password: PW }, mine, ctx), /expired/);
 });

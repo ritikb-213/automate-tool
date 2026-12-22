@@ -70,7 +70,6 @@ export function loadConfig(overrides = {}) {
     mailFrom: env.MAIL_FROM || '',
     trustProxyHops: Math.max(1, Number(env.TRUST_PROXY_HOPS) || 1),
     signupCode: env.SIGNUP_CODE || '',
-    ownerResetCode: env.OWNER_RESET_CODE || '',
     allowedOrigins: String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean),
     // The model is fixed to Sonnet 5.5; a different AI_MODEL in .env is reported on the Settings page, not used.
     aiModel: env.AI_MODEL || 'claude-sonnet-5-5',

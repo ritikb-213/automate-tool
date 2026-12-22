@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
 import { createLimiter } from './limiter.js';
 import { emailTemplate } from './mailer.js';
 
@@ -72,9 +71,8 @@ export function passwordProblems(password, identifier = '') {
 }
 
 export function createUserAuth(dataDir, options = {}) {
-  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch, ownerResetCode = '' } = options;
+  const { secret: givenSecret = '', signupCode = '', mailer = null, publicUrl = '', google = {}, fetchImpl = fetch } = options;
   // The person running the server can reset anyone's password with this. A short one is ignored: it could be guessed.
-  const ownerHash = String(ownerResetCode).trim().length >= 16 ? sha(String(ownerResetCode).trim()) : '';
   const usersFile = path.join(dataDir, 'users.json');
   const sessionsFile = path.join(dataDir, 'sessions.json');
   const limiter = createLimiter();
@@ -244,128 +242,71 @@ export function createUserAuth(dataDir, options = {}) {
     user.salt = random(16);
     user.passwordHash = await hash(password, user.salt);
     user.emailVerified = true;
+    delete user.devices;
     saveUsers(list);
     endAllSessions(user.id);
   }
 
-  // ---- forgot password with a passkey (fingerprint, face or device PIN). The private key never leaves the person's device.
-  const challenges = new Map();
-  function keepChallenge(key, value) {
-    for (const [k, v] of challenges) if (v.expires < Date.now()) challenges.delete(k);
-    if (challenges.size > 2000) throw fail('Too many requests at once. Try again in a minute.', 429);
-    challenges.set(key, { ...value, expires: Date.now() + 5 * 60_000 });
-  }
-  /** Each challenge is handed out once: taking it removes it, whether or not the check then passes. */
-  function takeChallenge(key) {
-    const found = challenges.get(key);
-    challenges.delete(key);
-    return found && found.expires > Date.now() ? found : null;
-  }
-  /** The site's own address. A passkey made for it works nowhere else. */
-  function site(ctx) {
-    try { const u = new URL(publicUrl || ctx.origin); return { origin: u.origin, rpID: u.hostname }; } catch { throw fail('The server has no public address set (PUBLIC_URL), so passkeys cannot be used.', 503); }
+  // ---- forgot password on a remembered browser. The code is shown on screen, but only to a browser that has signed in to that account before.
+  const DEVICE_COOKIE = 'tf_device';
+  const DEVICE_DAYS = 180;
+  const codes = new Map();
+  const deviceToken = (req) => String(parseCookies(req?.headers?.cookie)[DEVICE_COOKIE] || '').slice(0, 100);
+  const knows = (user, token) => !!token && (user?.devices || []).some((d) => d.hash === sha(token) && d.expires > Date.now());
+
+  /** Called after every successful sign-in: remembers this browser for this account. */
+  function trustDevice(res, userId, req) {
+    const list = users();
+    const u = list.find((x) => x.id === userId);
+    if (!u) return;
+    const old = deviceToken(req);
+    const token = random();
+    u.devices = [...(u.devices || []).filter((d) => d.expires > Date.now() && !(old && d.hash === sha(old))), { hash: sha(token), expires: Date.now() + DEVICE_DAYS * DAY }].slice(-5);
+    saveUsers(list);
+    res.append('Set-Cookie', `${DEVICE_COOKIE}=${token}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${DEVICE_DAYS * 86400}${secure(req)}`);
   }
 
-  async function passkeyOptions(id, password, ctx = {}) {
-    const u = byId(id);
-    if (!u) throw fail('Account not found', 404);
-    limiter.hit(`passkey:${id}`, 8, 15 * 60_000);
-    // A borrowed screen must not be enough to add a way back into the account.
-    if (u.passwordHash && !(await checkHash(password, u))) throw fail('Your password is not right', 400);
-    const options = await generateRegistrationOptions({
-      rpName: 'TaskFixer', rpID: site(ctx).rpID, userName: u.email || u.username, userID: new TextEncoder().encode(u.id),
-      userDisplayName: u.name || u.email || u.username, attestationType: 'none',
-      excludeCredentials: (u.passkeys || []).map((k) => ({ id: k.id, transports: k.transports })),
-      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-    });
-    keepChallenge(`add:${id}`, { challenge: options.challenge });
-    return options;
-  }
-  async function addPasskey(id, response, ctx = {}) {
-    const pending = takeChallenge(`add:${id}`);
-    if (!pending) throw fail('That took too long. Try again.');
-    const { origin, rpID } = site(ctx);
-    const result = await verifyRegistrationResponse({ response, expectedChallenge: pending.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true }).catch(() => null);
-    if (!result?.verified) throw fail('The passkey could not be verified.');
-    const { credential } = result.registrationInfo;
-    const list = users();
-    const u = list.find((x) => x.id === id);
-    if (!u) throw fail('Account not found', 404);
-    const key = { id: credential.id, publicKey: Buffer.from(credential.publicKey).toString('base64url'), counter: credential.counter, transports: credential.transports || [], createdAt: new Date().toISOString() };
-    u.passkeys = [...(u.passkeys || []).filter((k) => k.id !== key.id), key].slice(-5);
-    saveUsers(list);
-  }
-  async function removePasskeys(id, password) {
-    const list = users();
-    const u = list.find((x) => x.id === id);
-    if (!u) throw fail('Account not found', 404);
-    limiter.hit(`passkey:${id}`, 8, 15 * 60_000);
-    if (u.passwordHash && !(await checkHash(password, u))) throw fail('Your password is not right', 400);
-    delete u.passkeys;
-    saveUsers(list);
+  /** Returns a code, or null. Null looks the same for an unknown email and an unknown browser. */
+  function deviceCode(emailInput, req, ctx = {}) {
+    limiter.hit(`code-ip:${ctx.ip}`, 20, 60 * 60_000);
+    const email = normEmail(emailInput);
+    const user = users().find((u) => u.email === email || u.username === email);
+    const token = deviceToken(req);
+    if (!user || !knows(user, token)) return null;
+    limiter.hit(`code:${user.id}`, 6, 60 * 60_000);
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+    codes.set(user.id, { hash: sha(code), device: sha(token), expires: Date.now() + 5 * 60_000, tries: 5 });
+    return code;
   }
 
-  /** No email is asked here, and no key list is returned, so this says nothing about who has an account. */
-  async function passkeyResetOptions(ctx = {}) {
-    limiter.hit(`pkreset-ip:${ctx.ip}`, 30, 60 * 60_000);
-    const options = await generateAuthenticationOptions({ rpID: site(ctx).rpID, userVerification: 'required' });
-    keepChallenge(`reset:${options.challenge}`, {});
-    return options;
-  }
-  async function passkeyReset(input, ctx = {}) {
-    limiter.hit(`pkreset-ip:${ctx.ip}`, 30, 60 * 60_000);
+  async function deviceReset(input, req, ctx = {}) {
+    limiter.hit(`code-reset-ip:${ctx.ip}`, 30, 60 * 60_000);
     const email = normEmail(input.email);
     const problems = passwordProblems(input.password, email);
     if (problems.length) throw fail(problems.join('. '));
-    const response = input.response || {};
-    let challenge = '';
-    try { challenge = JSON.parse(Buffer.from(response.response.clientDataJSON, 'base64url').toString('utf8')).challenge; } catch { /* refused below */ }
-    if (!takeChallenge(`reset:${challenge}`)) throw fail('That check expired or was already used. Try again.');
-    const wrong = () => fail('That passkey does not match this email.');
     const owner = users().find((u) => u.email === email || u.username === email);
-    const key = owner?.passkeys?.find((k) => k.id === response.id);
-    if (!key) throw wrong();
-    const { origin, rpID } = site(ctx);
-    const result = await verifyAuthenticationResponse({
-      response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
-      credential: { id: key.id, publicKey: new Uint8Array(Buffer.from(key.publicKey, 'base64url')), counter: key.counter, transports: key.transports },
-    }).catch(() => null);
-    if (!result?.verified) throw wrong();
+    const token = deviceToken(req);
+    const pending = owner && codes.get(owner.id);
+    const expired = () => fail('That code has expired or was already used. Get a new one.');
+    if (!pending || !knows(owner, token) || pending.device !== sha(token) || pending.expires < Date.now()) throw expired();
+    if (pending.hash !== sha(String(input.code || '').trim())) {
+      pending.tries -= 1;
+      if (pending.tries < 1) codes.delete(owner.id);
+      throw fail('That code is not right.');
+    }
+    codes.delete(owner.id);
     const salt = random(16);
     const passwordHash = await hash(input.password, salt);
     const list = users();
     const user = list.find((u) => u.id === owner.id);
-    const saved = user?.passkeys?.find((k) => k.id === key.id);
-    if (!saved) throw wrong();
-    saved.counter = result.authenticationInfo.newCounter;
+    if (!user) throw expired();
     user.salt = salt;
     user.passwordHash = passwordHash;
+    delete user.devices;
     saveUsers(list);
     endAllSessions(user.id);
     limiter.clear(`login:${email}`);
-  }
-
-  /** Only while the server owner has set OWNER_RESET_CODE; without it this is off. */
-  async function ownerResetPassword(input, ctx = {}) {
-    if (!ownerHash) throw fail('This is not set up on this server.', 503);
-    const email = normEmail(input.email);
-    limiter.hit(`owner-ip:${ctx.ip}`, 10, 60 * 60_000);
-    limiter.hit(`owner:${email}`, 5, 60 * 60_000, 'Too many wrong tries for this account. Wait an hour.');
-    const problems = passwordProblems(input.password, email);
-    if (problems.length) throw fail(problems.join('. '));
-    const given = Buffer.from(sha(String(input.code || '').trim()));
-    const salt = random(16);
-    const passwordHash = await hash(input.password, salt);
-    const list = users();
-    const user = list.find((u) => u.email === email || u.username === email);
-    if (!crypto.timingSafeEqual(given, Buffer.from(ownerHash)) || !user) throw fail('That email and code do not match.');
-    user.salt = salt;
-    user.passwordHash = passwordHash;
-    user.emailVerified = true;
-    saveUsers(list);
-    endAllSessions(user.id);
-    limiter.clear(`owner:${email}`);
-    limiter.clear(`login:${email}`);
+    return user.id;
   }
 
   function verifyEmail(token) {
@@ -392,7 +333,7 @@ export function createUserAuth(dataDir, options = {}) {
     const u = byId(id);
     if (!u) throw fail('Account not found', 404);
     return {
-      ...view(u), emailVerified: !!u.emailVerified, hasPassword: !!u.passwordHash, passkeys: (u.passkeys || []).length, google: !!u.googleSub, createdAt: u.createdAt,
+      ...view(u), emailVerified: !!u.emailVerified, hasPassword: !!u.passwordHash, google: !!u.googleSub, createdAt: u.createdAt,
       sessions: sessions().filter((s) => s.userId === id).sort((a, b) => b.last - a.last).map((s) => ({ id: s.id, agent: s.agent, created: s.created, last: s.last, current: s.id === currentSession })),
     };
   }
@@ -413,6 +354,7 @@ export function createUserAuth(dataDir, options = {}) {
     if (problems.length) throw fail(problems.join('. '));
     u.salt = random(16);
     u.passwordHash = await hash(next, u.salt);
+    delete u.devices;
     saveUsers(list);
     endAllSessions(id, keepSession);
   }
@@ -484,8 +426,8 @@ export function createUserAuth(dataDir, options = {}) {
   }
 
   return {
-    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, ownerReset: !!ownerHash,
-    register, login, forgot, reset, passkeyOptions, addPasskey, removePasskeys, passkeyResetOptions, passkeyReset, ownerResetPassword, verifyEmail, resend,
+    inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, 
+    register, login, forgot, reset, trustDevice, deviceCode, deviceReset, verifyEmail, resend,
     createSession, readSession, setCookie, clearCookie, endSession,
     profile, updateName, changePassword, revokeOthers, deleteAccount,
     googleStart, googleFinish, clearOauthCookie: (res) => res.append('Set-Cookie', `${OAUTH_COOKIE}=; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`),

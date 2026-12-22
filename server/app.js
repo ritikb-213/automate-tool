@@ -49,7 +49,7 @@ export function createApp(config, overrides = {}) {
   const hosted = allowRemote;
   const storage = checkStorage(config.dataDir, { hosted: allowRemote, external: !!overrides.externalStorage });
   const userAuth = createUserAuth(config.dataDir, {
-    secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl, ownerResetCode: config.ownerResetCode,
+    secret: config.sessionSecret, signupCode: config.signupCode, publicUrl: config.publicUrl,
     mailer: overrides.mailer || createMailer({ apiKey: config.resendApiKey, from: config.mailFrom }),
     google: { clientId: config.googleClientId, clientSecret: config.googleClientSecret },
     fetchImpl: overrides.fetchImpl || fetch,
@@ -263,7 +263,7 @@ export function createApp(config, overrides = {}) {
   app.use(express.json({ limit: '50mb' }));
 
   // ---- Accounts (hosted). Every answer here is generic enough not to reveal which accounts exist.
-  const ctxOf = (req) => ({ ip: req.ip, origin: req.headers.origin });
+  const ctxOf = (req) => ({ ip: req.ip });
   const authRoute = (fn) => async (req, res) => {
     try {
       res.json((await fn(req, res)) ?? { ok: true });
@@ -285,17 +285,21 @@ export function createApp(config, overrides = {}) {
     return res.json({
       user: user && { id: user.id, username: user.username, email: user.email, name: user.name },
       storageWarning: storage.warning,
-      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled, ownerReset: userAuth.ownerReset,
+      authRequired: true, inviteRequired: userAuth.inviteRequired, mailEnabled: userAuth.mailEnabled, googleEnabled: userAuth.googleEnabled,
     });
   });
+  const startSession = (res, user, req) => {
+    userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    userAuth.trustDevice(res, user.id, req);
+  };
   app.post('/api/auth/register', authRoute(async (req, res) => {
     const { user, needsVerification } = await userAuth.register(req.body || {}, ctxOf(req));
-    if (user) userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    if (user) startSession(res, user, req);
     return { user, needsVerification };
   }));
   app.post('/api/auth/login', authRoute(async (req, res) => {
     const user = await userAuth.login(req.body || {}, ctxOf(req));
-    userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    startSession(res, user, req);
     return { user };
   }));
   app.post('/api/auth/logout', (req, res) => {
@@ -305,12 +309,11 @@ export function createApp(config, overrides = {}) {
   });
   app.post('/api/auth/forgot', authRoute(async (req) => { await userAuth.forgot(req.body?.email, ctxOf(req)); }));
   app.post('/api/auth/reset', authRoute(async (req) => { await userAuth.reset(req.body?.token, req.body?.password); }));
-  app.post('/api/auth/passkey/options', authRoute((req) => userAuth.passkeyResetOptions(ctxOf(req))));
-  app.post('/api/auth/passkey/reset', authRoute(async (req) => { await userAuth.passkeyReset(req.body || {}, ctxOf(req)); }));
-  app.post('/api/auth/owner-reset', authRoute(async (req) => { await userAuth.ownerResetPassword(req.body || {}, ctxOf(req)); }));
+  app.post('/api/auth/device/code', authRoute((req) => ({ code: userAuth.deviceCode(req.body?.email, req, ctxOf(req)) })));
+  app.post('/api/auth/device/reset', authRoute(async (req) => { await userAuth.deviceReset(req.body || {}, req, ctxOf(req)); }));
   app.post('/api/auth/verify', authRoute(async (req, res) => {
     const user = userAuth.verifyEmail(req.body?.token);
-    userAuth.setCookie(res, userAuth.createSession(user, req), req);
+    startSession(res, user, req);
     return { user };
   }));
   app.post('/api/auth/resend', authRoute(async (req) => { await userAuth.resend(req.body?.email, ctxOf(req)); }));
@@ -330,7 +333,7 @@ export function createApp(config, overrides = {}) {
     try {
       const user = await userAuth.googleFinish(req.query, req);
       userAuth.clearOauthCookie(res);
-      userAuth.setCookie(res, userAuth.createSession(user, req), req);
+      startSession(res, user, req);
       return res.redirect('/');
     } catch (err) {
       userAuth.clearOauthCookie(res);
@@ -342,10 +345,7 @@ export function createApp(config, overrides = {}) {
   // Account settings: always about the signed-in person's own account.
   app.get('/api/account', authRoute((req) => { const u = mustBeSignedIn(req); return userAuth.profile(u.id, u.sessionId); }));
   app.post('/api/account/profile', authRoute((req) => { userAuth.updateName(mustBeSignedIn(req).id, req.body?.name); }));
-  app.post('/api/account/password', authRoute(async (req) => { const u = mustBeSignedIn(req); await userAuth.changePassword(u.id, req.body?.current, req.body?.next, u.sessionId); }));
-  app.post('/api/account/passkey/options', authRoute((req) => userAuth.passkeyOptions(mustBeSignedIn(req).id, req.body?.password, ctxOf(req))));
-  app.post('/api/account/passkey', authRoute(async (req) => { await userAuth.addPasskey(mustBeSignedIn(req).id, req.body?.response, ctxOf(req)); }));
-  app.post('/api/account/passkey/remove', authRoute(async (req) => { await userAuth.removePasskeys(mustBeSignedIn(req).id, req.body?.password); }));
+  app.post('/api/account/password', authRoute(async (req, res) => { const u = mustBeSignedIn(req); await userAuth.changePassword(u.id, req.body?.current, req.body?.next, u.sessionId); userAuth.trustDevice(res, u.id, req); }));
   app.post('/api/account/sessions/revoke-others', authRoute((req) => { const u = mustBeSignedIn(req); userAuth.revokeOthers(u.id, u.sessionId); }));
   app.post('/api/account/delete', authRoute(async (req, res) => {
     const u = mustBeSignedIn(req);

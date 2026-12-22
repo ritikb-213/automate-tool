@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, MailCheck, ShieldCheck, Undo2, Zap } from 'lucide-react';
 import Logo from '../components/Logo.jsx';
 import { api } from '../api.js';
-import { addPasskey, passkeysSupported, resetWithPasskey } from '../passkeys.js';
 
 const GoogleLogo = () => (
   <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -70,8 +69,8 @@ export default function Auth({ onDone, config = {} }) {
   const [sentTo, setSentTo] = useState('');
   const [code, setCode] = useState('');
   const [confirm, setConfirm] = useState('');
-  // Right after sign-up the person is offered a passkey, while they are signed in.
-  const [newUser, setNewUser] = useState(null);
+  // The code shown on screen: undefined before asking, null when this browser gets none.
+  const [shown, setShown] = useState(undefined);
 
   useEffect(() => { document.documentElement.dataset.theme = 'light'; }, []);
   useEffect(() => { if (initial.route) window.history.replaceState(null, '', window.location.pathname); }, []); // the link's token is used once, then removed from the address bar
@@ -88,7 +87,7 @@ export default function Auth({ onDone, config = {} }) {
   };
   useEffect(() => { if (mode === 'verify' && token) verifyToken(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const go = (next) => { setMode(next); setMessage(null); setPassword(''); setConfirm(''); setCode(''); };
+  const go = (next) => { setMode(next); setMessage(null); setPassword(''); setConfirm(''); setCode(''); setShown(undefined); };
   const run = (fn) => async (e) => {
     e.preventDefault();
     setMessage(null);
@@ -100,19 +99,20 @@ export default function Auth({ onDone, config = {} }) {
   const submitRegister = run(async () => {
     const res = await api('/auth/register', { email: identifier, name, password, inviteCode: invite });
     if (res.needsVerification) { setSentTo(identifier); setMode('sent'); }
-    else if (passkeysSupported()) { setNewUser(res.user); setMode('passkey'); }
-    else onDone(res.user);
+        else onDone(res.user);
   });
   const submitForgot = run(async () => { await api('/auth/forgot', { email: identifier }); setSentTo(identifier); setMode('forgot-sent'); });
-  const changed = () => { go('login'); setMessage({ tone: 'success', text: 'Your password was changed. Sign in with the new one.' }); };
-  const resetBy = (send) => run(async () => {
-    if (password !== confirm) throw new Error('The two passwords do not match.');
-    await send();
-    changed();
+  const getCode = run(async () => {
+    const res = await api('/auth/device/code', { email: identifier });
+    setShown(res.code);
+    setCode('');
   });
-  const submitPasskeyReset = resetBy(() => resetWithPasskey(identifier, password));
-  const submitOwnerReset = resetBy(() => api('/auth/owner-reset', { email: identifier, code, password }));
-  const setUpPasskey = run(async () => { await addPasskey(password); onDone(newUser); });
+  const submitCodeReset = run(async () => {
+    if (password !== confirm) throw new Error('The two passwords do not match.');
+    await api('/auth/device/reset', { email: identifier, code, password });
+    go('login');
+    setMessage({ tone: 'success', text: 'Your password was changed. Sign in with the new one.' });
+  });
   const submitReset = run(async () => { await api('/auth/reset', { token, password }); setMode('login'); setPassword(''); setMessage({ tone: 'success', text: 'Your password was changed. Sign in with the new one.' }); });
   const resend = async () => {
     setBusy(true);
@@ -150,30 +150,24 @@ export default function Auth({ onDone, config = {} }) {
         </div>
       </div>
     );
-  } else if (mode === 'passkey') {
+  } else if (mode === 'forgot' && !config.mailEnabled) {
     body = (
-      <form onSubmit={setUpPasskey}>
-        <h2 className="auth__title">Set up password recovery</h2>
-        <p className="muted">Add a passkey: your fingerprint, face or device PIN. If you forget your password, it is how you get back in. Nothing to write down.</p>
+      <form onSubmit={shown ? submitCodeReset : getCode}>
+        <h2 className="auth__title">Forgot your password?</h2>
+        <p className="muted">{shown ? 'Type the code below and choose a new password.' : 'Enter your email to get a reset code.'}</p>
         {banner}
-        <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Add a passkey')}</button>
-        <button type="button" className="link-button auth__back" onClick={() => onDone(newUser)}>Skip for now</button>
-      </form>
-    );
-  } else if ((mode === 'forgot' && !config.mailEnabled) || mode === 'owner') {
-    const owner = mode === 'owner';
-    body = (
-      <form onSubmit={owner ? submitOwnerReset : submitPasskeyReset}>
-        <h2 className="auth__title">{owner ? 'Owner reset' : 'Forgot your password?'}</h2>
-        <p className="muted">{owner ? 'For the person who runs this server.' : 'Enter your email and a new password, then confirm it is you with your passkey (fingerprint, face or device PIN).'}</p>
-        {banner}
-        <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="email" required /></div>
-        {owner && <PasswordInput id="a-code" label="Owner code" value={code} onChange={setCode} autoComplete="off" />}
-        <PasswordInput id="a-newpw" label="New password" value={password} onChange={setPassword} autoComplete="new-password" meter hint="At least 8 characters, mixing letters with numbers or symbols." />
-        <PasswordInput id="a-confirm" label="Confirm new password" value={confirm} onChange={setConfirm} autoComplete="new-password" />
-        <button className="button button--primary auth__submit" type="submit" disabled={busy || (!owner && !passkeysSupported())}>{submitLabel(owner ? 'Change password' : 'Verify with passkey and change password')}</button>
-        {!owner && <p className="muted">{passkeysSupported() ? 'This needs a passkey added earlier under Account. Without one, this server has no safe way to know the account is yours.' : 'This browser does not support passkeys. Try an up-to-date browser.'}</p>}
-        {!owner && config.ownerReset && <button type="button" className="link-button auth__back" onClick={() => go('owner')}>No passkey yet? Use the owner code</button>}
+        <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => { setIdentifier(e.target.value); setShown(undefined); }} autoComplete="email" required /></div>
+        {shown === null && <div className="notice notice--warn" role="alert">No code can be shown here. A code appears only in a browser that has signed in to this account before. Open TaskFixer in that browser and try again.</div>}
+        {shown && (
+          <>
+            <div className="notice notice--success" role="status"><div style={{ width: "100%", textAlign: "center" }}>Your reset code<br /><strong data-testid="reset-code" style={{ fontSize: 22, letterSpacing: 4 }}>{shown}</strong><br />It works once, for 5 minutes.</div></div>
+            <div className="field"><label className="field__label" htmlFor="a-code">Code</label><input id="a-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required /></div>
+            <PasswordInput id="a-newpw" label="New password" value={password} onChange={setPassword} autoComplete="new-password" meter hint="At least 8 characters, mixing letters with numbers or symbols." />
+            <PasswordInput id="a-confirm" label="Confirm new password" value={confirm} onChange={setConfirm} autoComplete="new-password" />
+          </>
+        )}
+        <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel(shown ? 'Change password' : 'Get code')}</button>
+        {shown && <button type="button" className="link-button auth__back" onClick={getCode} disabled={busy}>Get a new code</button>}
         <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
       </form>
     );
