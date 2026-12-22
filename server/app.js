@@ -592,6 +592,71 @@ export function createApp(config, overrides = {}) {
       throw err;
     }
   }));
+  // A folder chosen on the person's own computer is sent through the browser (its own folder window) in batches.
+  // Secrets, dependencies and build output are never accepted, and every path is checked to stay inside the project.
+  const uploads = new Map();
+  const UP = { files: 5000, bytes: 150 * 1024 * 1024, one: 5 * 1024 * 1024 };
+  const SKIP_UP = /(^|\/)(node_modules|\.git|dist|build|out|\.next|\.cache|coverage|vendor|\.svn|\.idea)(\/|$)/;
+  const upload = (req) => {
+    const u = uploads.get(req.params.id);
+    if (!u || u.user !== req.user.id) throw new Error('This upload is not open any more. Choose the folder again.');
+    return u;
+  };
+  app.post('/api/projects/upload/start', handle((req) => {
+    if (!hosted) throw new Error('Choose a folder instead');
+    for (const [k, u] of uploads) if (Date.now() - u.at > 3_600_000) { fs.rmSync(u.dest, { recursive: true, force: true }); uploads.delete(k); }
+    const id = newId();
+    const dest = path.join(userProjects(req), id);
+    fs.mkdirSync(dest, { recursive: true });
+    uploads.set(id, { user: req.user.id, dest, files: 0, bytes: 0, skipped: 0, at: Date.now() });
+    return { id, limits: UP };
+  }));
+  app.post('/api/projects/upload/:id/files', handle((req) => {
+    const u = upload(req);
+    u.at = Date.now();
+    const list = Array.isArray(req.body.files) ? req.body.files.slice(0, 400) : [];
+    for (const f of list) {
+      try {
+        const rel = normalizeRel(String(f.path));
+        const body = Buffer.from(String(f.data || ''), 'base64');
+        if (SKIP_UP.test(rel) || isSecretPath(rel) || body.length > UP.one) { u.skipped += 1; continue; }
+        if (u.files + 1 > UP.files || u.bytes + body.length > UP.bytes) throw new Error(`The folder is too big (limit ${UP.files} files and ${Math.round(UP.bytes / 1048576)} MB, not counting node_modules and build folders).`);
+        const full = path.join(u.dest, rel);
+        if (!isInside(u.dest, full)) { u.skipped += 1; continue; }
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, body);
+        u.files += 1;
+        u.bytes += body.length;
+      } catch (err) {
+        if (/too big/.test(err.message)) { fs.rmSync(u.dest, { recursive: true, force: true }); uploads.delete(req.params.id); throw err; }
+        u.skipped += 1;
+      }
+    }
+    return { files: u.files, skipped: u.skipped };
+  }));
+  app.post('/api/projects/upload/:id/cancel', handle((req) => {
+    const u = uploads.get(req.params.id);
+    if (u && u.user === req.user.id) { fs.rmSync(u.dest, { recursive: true, force: true }); uploads.delete(req.params.id); }
+  }));
+  app.post('/api/projects/upload/:id/finish', handle(async (req) => {
+    const u = upload(req);
+    try {
+      if (!u.files) throw new Error('No project files were found in that folder.');
+      // A starting copy is committed so the changes can be downloaded as a patch, like a repository project.
+      const git = (...args) => run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=TaskFixer', '-c', 'user.email=taskfixer@localhost', ...args], { cwd: u.dest });
+      await git('init', '-q');
+      await git('add', '-A');
+      await git('commit', '-q', '-m', 'Original files', '--no-gpg-sign');
+      const name = String(req.body.name || '').trim() || String(req.body.folderName || '').trim() || 'Project';
+      const project = pipeline.addProject({ name: name.slice(0, 100), folder: u.dest, devUrl: req.body.devUrl, aiConsent: req.body.aiConsent });
+      uploads.delete(req.params.id);
+      return { ...projectView(project), skipped: u.skipped };
+    } catch (err) {
+      fs.rmSync(u.dest, { recursive: true, force: true });
+      uploads.delete(req.params.id);
+      throw err;
+    }
+  }));
   // The changes made to a hosted project, as a patch to apply to the repository (git apply).
   app.get('/api/projects/:id/patch', async (req, res) => {
     try {

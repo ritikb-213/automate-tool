@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { FolderPlus } from 'lucide-react';
 import { api, useApi } from '../api.js';
 import { Action, Field } from './ui.jsx';
@@ -6,7 +6,7 @@ import { Action, Field } from './ui.jsx';
 /** The folder is chosen in the computer's own folder window; there is no path to type. */
 export default function AddProject({ onAdded }) {
   const { data: state } = useApi('/state');
-  if (state?.hosted) return <AddFromGit onAdded={onAdded} />;
+  if (state?.hosted) return <><UploadFolder onAdded={onAdded} /><h3 className="add-project__or">Or add it from a Git repository</h3><AddFromGit onAdded={onAdded} /></>;
   return <AddFromFolder onAdded={onAdded} />;
 }
 
@@ -15,16 +15,20 @@ function AddFromGit({ onAdded }) {
   const [url, setUrl] = useState('');
   const [branch, setBranch] = useState('');
   const [name, setName] = useState('');
+  const [touched, setTouched] = useState(false);
   const [devUrl, setDevUrl] = useState('');
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The name is filled in from the repository address until you type your own.
+  const repoName = url.trim().replace(/[?#].*$/, '').replace(/\/$/, '').replace(/\.git$/, '').split('/').pop() || '';
+  const shownName = touched ? name : repoName;
   return (
     <div className="add-project">
       <Field label="Repository address" hint="A public repository, for example https://github.com/owner/repo. TaskFixer never pushes; you download the changes as a patch.">
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo" />
       </Field>
       <Field label="Branch (optional)"><input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" /></Field>
-      <Field label="Project name (optional)"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <Field label="Project name" hint="Filled in from the repository address; change it if you like."><input value={shownName} onChange={(e) => { setTouched(true); setName(e.target.value); }} /></Field>
       <Field label="Website address" hint="The live page this project builds, used for screenshots.">
         <input value={devUrl} onChange={(e) => setDevUrl(e.target.value)} placeholder="https://example.com" />
       </Field>
@@ -35,8 +39,8 @@ function AddFromGit({ onAdded }) {
           try {
             let site = devUrl.trim();
             if (site && !/^https?:\/\//i.test(site)) site = `https://${site}`;
-            const project = await api('/projects/git', { url, branch, name, devUrl: site, aiConsent: consent });
-            setUrl(''); setBranch(''); setName(''); setDevUrl(''); setConsent(false);
+            const project = await api('/projects/git', { url, branch, name: shownName, devUrl: site, aiConsent: consent });
+            setUrl(''); setBranch(''); setName(''); setTouched(false); setDevUrl(''); setConsent(false);
             await onAdded?.(project);
           } finally {
             setBusy(false);
@@ -83,6 +87,103 @@ function AddFromFolder({ onAdded }) {
         <Action variant="secondary" onClick={choose}>Choose another folder</Action>
         <button type="button" className="link-button" onClick={() => setFolder('')}>Cancel</button>
       </div>
+    </div>
+  );
+}
+
+const SKIP = /(^|\/)(node_modules|\.git|dist|build|out|\.next|\.cache|coverage|vendor|\.svn|\.idea)(\/|$)/;
+const SECRETISH = /(^|\/)(\.env[^/]*|[^/]*\.(pem|key|p12|pfx)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc)$/i;
+const toBase64 = async (file) => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
+
+/** Website: the folder is chosen in this computer's own file window and copied to your private space on the server. */
+function UploadFolder({ onAdded }) {
+  const input = useRef(null);
+  const [phase, setPhase] = useState('idle'); // idle | uploading | ready
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const [up, setUp] = useState(null);
+  const [name, setName] = useState('');
+  const [devUrl, setDevUrl] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const chosen = async (event) => {
+    const all = [...event.target.files];
+    event.target.value = '';
+    if (!all.length) return;
+    setError('');
+    const folderName = (all[0].webkitRelativePath || '').split('/')[0] || 'Project';
+    const files = all.map((f) => ({ f, rel: f.webkitRelativePath.split('/').slice(1).join('/') }))
+      .filter(({ f, rel }) => rel && !SKIP.test(rel) && !SECRETISH.test(rel) && f.size <= 5 * 1024 * 1024);
+    if (!files.length) { setError('No project files were found in that folder.'); return; }
+    setPhase('uploading');
+    let id = '';
+    try {
+      id = (await api('/projects/upload/start', {})).id;
+      let sent = 0;
+      for (let i = 0; i < files.length;) {
+        const batch = [];
+        let size = 0;
+        while (i < files.length && batch.length < 150 && size < 2.5 * 1024 * 1024) {
+          const { f, rel } = files[i];
+          batch.push({ path: rel, data: await toBase64(f) });
+          size += f.size;
+          i += 1;
+        }
+        await api(`/projects/upload/${id}/files`, { files: batch });
+        sent += batch.length;
+        setProgress(`Copying ${sent} of ${files.length} files…`);
+      }
+      setUp({ id, folderName, count: files.length });
+      setName(folderName);
+      setPhase('ready');
+    } catch (err) {
+      if (id) await api(`/projects/upload/${id}/cancel`, {}).catch(() => {});
+      setError(err.message);
+      setPhase('idle');
+    }
+  };
+  const cancel = async () => { if (up) await api(`/projects/upload/${up.id}/cancel`, {}).catch(() => {}); setUp(null); setPhase('idle'); setConsent(false); };
+
+  return (
+    <div className="add-project">
+      <input ref={input} type="file" webkitdirectory="" directory="" multiple hidden onChange={chosen} />
+      {phase === 'idle' && (
+        <>
+          <Action icon={FolderPlus} onClick={() => input.current?.click()}>Choose folder from your computer</Action>
+          <p className="muted">Opens your computer’s own file window. Dependencies (node_modules), build folders, .git and password or key files are left out. The name is taken from the folder.</p>
+        </>
+      )}
+      {phase === 'uploading' && <p>{progress || 'Starting…'}</p>}
+      {phase === 'ready' && (
+        <>
+          <p className="add-project__folder"><strong>{up.folderName}</strong> <span className="muted">{up.count} files copied</span></p>
+          <Field label="Project name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label="Website address" hint="The live page this project builds, used for screenshots.">
+            <input value={devUrl} onChange={(e) => setDevUrl(e.target.value)} placeholder="https://example.com" />
+          </Field>
+          <label className="check"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> I allow task text, screenshots and relevant code from this project to be sent to the AI engine. Password and key files are never sent.</label>
+          <div className="row">
+            <Action disabled={!consent || busy} onClick={async () => {
+              setBusy(true);
+              try {
+                let site = devUrl.trim();
+                if (site && !/^https?:\/\//i.test(site)) site = `https://${site}`;
+                const project = await api(`/projects/upload/${up.id}/finish`, { name, folderName: up.folderName, devUrl: site, aiConsent: consent });
+                setUp(null); setPhase('idle'); setConsent(false); setDevUrl('');
+                await onAdded?.(project);
+              } catch (err) { setError(err.message); setUp(null); setPhase('idle'); } finally { setBusy(false); }
+            }}>{busy ? 'Adding…' : 'Add project'}</Action>
+            <button type="button" className="link-button" onClick={cancel}>Cancel</button>
+          </div>
+        </>
+      )}
+      {error && <p className="notice notice--danger">{error}</p>}
     </div>
   );
 }
