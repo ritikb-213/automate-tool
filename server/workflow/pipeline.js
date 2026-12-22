@@ -263,7 +263,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       const dir = path.join(artifacts(task.id), 'task');
       fs.rmSync(dir, { recursive: true, force: true });
       const page = cachedRead(task, dir) || await browser.readTaskPage(task.taskUrl, dir, task.platform);
-      if (page.needsSignIn) throw new Error(`The ticket link asks you to sign in. Open Sign-ins, log in to ${platformName(task.platform) || 'that website'}, then try again.`);
+      if (page.needsSignIn) throw new Error(`The ticket link asks you to sign in. Open Sign-ins, log in to ${platformName(task.platform) || 'that website'}, then try again.${page.url ? ` (The server's browser landed on ${String(page.url).split('?')[0]}${page.signInWhy ? ` and found ${page.signInWhy}` : ''}.)` : ''}`);
       if (page.text.trim().length < 20) throw new Error('The ticket link shows no readable text. Open it yourself and check the link.');
       task.ticketText = page.text.slice(0, 20_000);
       if (page.title && (!task.title || task.title === task.taskUrl)) task.title = page.title;

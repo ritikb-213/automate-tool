@@ -462,6 +462,7 @@ export function createApp(config, overrides = {}) {
   async function checkSignIn(key, url) {
     const page = await trackers[key].readUrl(url, { quick: true });
     noteSignIn(key, page.needsSignIn);
+    signIns[key].detail = page.needsSignIn ? `The server's browser opened ${redact(page.url || url).split('?')[0]} and found ${page.signInWhy || 'a sign-in page'}.` : '';
     return !page.needsSignIn;
   }
   function signIn(key, address, again = false) {
@@ -508,7 +509,7 @@ export function createApp(config, overrides = {}) {
     if (signIns[key].signingIn) { signIns[key].window?.abort(); return; }
     Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '' });
     try {
-      if (!(await checkSignIn(key, url))) signIns[key].error = needsLoginMessage(platform(key).name, false);
+      if (!(await checkSignIn(key, url))) signIns[key].error = `${needsLoginMessage(platform(key).name, false)} ${signIns[key].detail || ''}`.trim();
     } catch (err) {
       signIns[key].error = redact(err.message).split('\n')[0];
     } finally {

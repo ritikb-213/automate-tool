@@ -137,10 +137,14 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       title: document.title,
       text: document.body?.innerText || '',
       // Some login pages ask for an email first, so the address is checked as well as the password box.
+      hasPasswordBox: [...document.querySelectorAll('input[type=password]')].some((el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }),
+      googleLogin: location.hostname === 'accounts.google.com',
       needsSignIn: [...document.querySelectorAll('input[type=password]')].some((el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }) || /\/(log-?in|sign-?in|sso)(\/|\.|$)/i.test(location.pathname) || location.hostname === 'accounts.google.com',
       links: [...document.querySelectorAll('a[href]')].map((a) => ({ href: a.href, text: a.innerText.trim().slice(0, 120) })),
     }));
-    return { ...info, url: page.url(), text: redact(info.text).slice(0, 60_000), links: info.links.filter((l) => /^https?:/.test(l.href)).slice(0, 300) };
+    // Says why a page was taken for a login page, so a wrong guess can be seen instead of guessed at.
+    const signInWhy = !info.needsSignIn ? '' : info.hasPasswordBox ? 'a visible password box' : info.googleLogin ? 'a Google sign-in page' : 'a sign-in address';
+    return { ...info, signInWhy, url: page.url(), text: redact(info.text).slice(0, 60_000), links: info.links.filter((l) => /^https?:/.test(l.href)).slice(0, 300) };
   };
 
   const live = createLiveView(getContext, readPage);
