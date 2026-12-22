@@ -23,7 +23,7 @@ export function checkStorage(dataDir, { hosted = false, external = false } = {})
   }
   if (external) persistent = true;
   const warning = hosted && persistent === false
-    ? 'This server is not saving data on a persistent disk, so accounts and platform sign-ins are erased whenever it restarts or redeploys. Either set DATABASE_URL to a PostgreSQL database (free ones work), or attach a disk (Render: Disks, mount path /data) and set TASKFIXER_DATA_DIR=/data/state.'
+    ? 'This server is not saving data on a persistent disk, so accounts and platform sign-ins are erased whenever it restarts or redeploys. Either set DATABASE_URL to a MySQL (or PostgreSQL) database, or attach a disk (Render: Disks, mount path /data) and set TASKFIXER_DATA_DIR=/data/state.'
     : '';
   return { persistent, warning, firstBoot, dataDir };
 }

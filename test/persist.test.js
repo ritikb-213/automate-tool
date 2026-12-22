@@ -85,3 +85,34 @@ test('only small state files are kept; browser profiles and pictures are not', (
   assert.equal(isStateFile(path.join('users', 'a', 'screenshots', 'a.json')), false);
   assert.equal(isStateFile(path.join('users', 'a', 'claude', 'history.json')), false);
 });
+
+// Runs against a real MySQL or MariaDB when TEST_MYSQL_URL is set, e.g. mysql://user:pass@127.0.0.1:3306/db
+test('MySQL: files are saved encrypted, restored on an empty disk, and deletions follow', { skip: !process.env.TEST_MYSQL_URL }, async () => {
+  const url = process.env.TEST_MYSQL_URL;
+  const a = tmp();
+  write(a, 'users.json', '[{"id":"é✓"}]');
+  write(a, 'users/u1/claude/.credentials.json', '{"token":"secret-token"}');
+  write(a, 'users/u1/platform-asana.cookies.json', '[{"name":"sid"}]');
+  const one = createPersistence({ url, dataDir: a, secret: 'k', log: quiet });
+  assert.equal(one.kind, 'mysql');
+  await one.restore();
+  await one.flush();
+  fs.writeFileSync(path.join(a, 'users.json'), '[{"id":"changed"}]');
+  await one.flush();
+  assert.equal(await one.count(), 3);
+  await one.stop();
+
+  const b = tmp();
+  const two = createPersistence({ url, dataDir: b, secret: 'k', log: quiet });
+  assert.equal((await two.restore()).restored, 3);
+  assert.equal(fs.readFileSync(path.join(b, 'users.json'), 'utf8'), '[{"id":"changed"}]');
+  fs.rmSync(path.join(b, 'users/u1/claude/.credentials.json'));
+  await two.flush();
+  assert.equal(await two.count(), 2);
+  await two.stop();
+
+  const c = tmp();
+  const wrong = createPersistence({ url, dataDir: c, secret: 'other', log: quiet });
+  assert.equal((await wrong.restore()).restored, 0);
+  await wrong.stop();
+});

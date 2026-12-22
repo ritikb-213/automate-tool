@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import mysql from 'mysql2/promise';
 
 const MAX_FILE = 2 * 1024 * 1024;
 // Browser profiles, git clones, backups and pictures are large and can be rebuilt; the small state files cannot.
@@ -45,14 +46,54 @@ function walk(dir, base = dir, out = []) {
   return out;
 }
 
+/** The two kinds of database differ only in how they connect and spell four statements. */
+function openDatabase(url, pool) {
+  const isMysql = /^mysql(2)?:/i.test(url || '') || pool?.dialect === 'mysql';
+  if (isMysql) {
+    let db = pool;
+    if (!db) {
+      const u = new URL(url);
+      const ssl = u.searchParams.get('ssl');
+      const local = ['localhost', '127.0.0.1'].includes(u.hostname);
+      db = mysql.createPool({
+        host: u.hostname, port: Number(u.port) || 3306, user: decodeURIComponent(u.username), password: decodeURIComponent(u.password),
+        database: u.pathname.replace(/^\//, ''), connectionLimit: 2, connectTimeout: 10_000, charset: 'utf8mb4', timezone: 'Z',
+        ssl: ssl === 'false' || local ? undefined : { minVersion: 'TLSv1.2', rejectUnauthorized: ssl !== 'skip-verify' },
+      });
+    }
+    return {
+      kind: 'mysql',
+      end: () => db.end(),
+      ensure: async () => { await db.query('CREATE TABLE IF NOT EXISTS taskfixer_state (path VARCHAR(500) NOT NULL PRIMARY KEY, data MEDIUMTEXT NOT NULL, updated TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) CHARACTER SET utf8mb4'); },
+      all: async () => (await db.query('SELECT path, data, updated FROM taskfixer_state'))[0],
+      upsert: (rel, data) => db.query('INSERT INTO taskfixer_state (path, data, updated) VALUES (?, ?, CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE data = VALUES(data), updated = CURRENT_TIMESTAMP', [rel, data]),
+      remove: (rel) => db.query('DELETE FROM taskfixer_state WHERE path = ?', [rel]),
+      count: async () => (await db.query('SELECT COUNT(*) AS n FROM taskfixer_state'))[0][0].n,
+    };
+  }
+  const local = /@(localhost|127\.0\.0\.1)(:|\/|$)/.test(url || '') || /sslmode=disable/.test(url || '');
+  const db = pool || new pg.Pool({ connectionString: url, max: 2, ssl: local ? false : { rejectUnauthorized: false }, connectionTimeoutMillis: 10_000 });
+  return {
+    kind: 'postgres',
+    end: () => db.end?.(),
+    ensure: async () => {
+      await db.query('CREATE TABLE IF NOT EXISTS taskfixer_state (path TEXT, data TEXT, updated TIMESTAMPTZ)');
+      await db.query('CREATE UNIQUE INDEX IF NOT EXISTS taskfixer_state_path ON taskfixer_state (path)');
+    },
+    all: async () => (await db.query('SELECT path, data, updated FROM taskfixer_state')).rows,
+    upsert: (rel, data) => db.query('INSERT INTO taskfixer_state (path, data, updated) VALUES ($1, $2, now()) ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated = now()', [rel, data]),
+    remove: (rel) => db.query('DELETE FROM taskfixer_state WHERE path = $1', [rel]),
+    count: async () => Number((await db.query('SELECT COUNT(*) AS n FROM taskfixer_state')).rows[0].n),
+  };
+}
+
 /**
- * Keeps the data folder's state files in a PostgreSQL database, so a server whose disk is erased on every restart
+ * Keeps the data folder's state files in a MySQL or PostgreSQL database, so a server whose disk is erased on every restart
  * still has its accounts, settings and platform sign-ins. The files stay the working copy; the database is the safe copy.
  * Contents are encrypted before they leave the server.
  */
 export function createPersistence({ url, dataDir, secret, pool, log = console }) {
-  const local = /@(localhost|127\.0\.0\.1)(:|\/|$)/.test(url || '') || /sslmode=disable/.test(url || '');
-  const db = pool || new pg.Pool({ connectionString: url, max: 2, ssl: local ? false : { rejectUnauthorized: false }, connectionTimeoutMillis: 10_000 });
+  const db = openDatabase(url, pool);
   const key = keyFrom(secret || url);
   const seen = new Map();
   let timer = null;
@@ -61,9 +102,8 @@ export function createPersistence({ url, dataDir, secret, pool, log = console })
   const stamp = (file) => { const s = fs.statSync(file); return `${s.mtimeMs}:${s.size}`; };
 
   async function restore() {
-    await db.query('CREATE TABLE IF NOT EXISTS taskfixer_state (path TEXT, data TEXT, updated TIMESTAMPTZ)');
-    await db.query('CREATE UNIQUE INDEX IF NOT EXISTS taskfixer_state_path ON taskfixer_state (path)');
-    const { rows } = await db.query('SELECT path, data, updated FROM taskfixer_state');
+    await db.ensure();
+    const rows = await db.all();
     let restored = 0;
     for (const row of rows) {
       const rel = path.normalize(row.path);
@@ -89,12 +129,12 @@ export function createPersistence({ url, dataDir, secret, pool, log = console })
       try { s = fs.statSync(file); } catch { continue; }
       if (s.size > MAX_FILE || seen.get(rel) === `${s.mtimeMs}:${s.size}`) continue;
       const data = fs.readFileSync(file);
-      await db.query('INSERT INTO taskfixer_state (path, data, updated) VALUES ($1, $2, now()) ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated = now()', [rel, seal(key, data)]);
+      await db.upsert(rel, seal(key, data));
       seen.set(rel, `${s.mtimeMs}:${s.size}`);
     }
     for (const rel of [...seen.keys()]) {
       if (!now.has(rel) && !fs.existsSync(path.join(dataDir, rel))) {
-        await db.query('DELETE FROM taskfixer_state WHERE path = $1', [rel]);
+        await db.remove(rel);
         seen.delete(rel);
       }
     }
@@ -105,10 +145,12 @@ export function createPersistence({ url, dataDir, secret, pool, log = console })
   return {
     restore,
     flush,
+    count: () => db.count(),
+    kind: db.kind,
     start(every = 4000) {
       timer = setInterval(flush, every);
       timer.unref();
     },
-    async stop() { clearInterval(timer); await flush(); await db.end?.().catch(() => {}); },
+    async stop() { clearInterval(timer); await flush(); await Promise.resolve(db.end()).catch(() => {}); },
   };
 }
