@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Lock, ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
+import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
 import Logo from './components/Logo.jsx';
 import { api, useApi } from './api.js';
 import Auth from './pages/Auth.jsx';
@@ -61,11 +61,8 @@ function MainApp({ auth, onLogout, refreshProfile }) {
     window.localStorage.setItem('taskfixer-theme', theme);
   }, [theme]);
   const shared = { state, reload };
-  // Hosted: the app stays locked on the Sign-ins page until Asana, OpusMaker and DD Ticket are all signed in
-  // (Claude being connected or not makes no difference).
-  const locked = !!state?.hosted && state.platformsReady === false;
-  const OPEN_WHILE_LOCKED = ['signins', 'settings', 'account'];
-  useEffect(() => { if (locked && !OPEN_WHILE_LOCKED.includes(page)) window.location.hash = '#/signins'; }, [locked, page]);
+  // Nothing is ever locked. When a platform is not signed in yet, a reminder is shown above the page.
+  const missing = state?.hosted && state.platformsReady === false ? state.missingPlatforms : [];
   const views = {
     projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
     account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
@@ -78,15 +75,12 @@ function MainApp({ auth, onLogout, refreshProfile }) {
         {NAV_GROUPS.map(([group, paths]) => (
           <div key={group} className="layout__group">
             <span className="layout__label">{group}</span>
-            {[...NAV, ACCOUNT_NAV].filter(([path]) => paths.includes(path) && (path !== 'account' || auth?.authRequired)).map(([path, label, Icon]) => {
-              const shut = locked && !OPEN_WHILE_LOCKED.includes(path);
-              return (
-                <a key={path} aria-label={label} title={shut ? 'Locked: sign in to Asana, OpusMaker and DD Ticket first (Sign-ins page)' : label} href={`#/${shut ? 'signins' : path}`} aria-disabled={shut || undefined} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}${shut ? ' layout__link--locked' : ''}`}>
-                  {shut ? <Lock size={17} strokeWidth={1.9} /> : <Icon size={17} strokeWidth={1.9} />} <span>{label}</span>
-                  {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
-                </a>
-              );
-            })}
+            {[...NAV, ACCOUNT_NAV].filter(([path]) => paths.includes(path) && (path !== 'account' || auth?.authRequired)).map(([path, label, Icon]) => (
+              <a key={path} aria-label={label} title={label} href={`#/${path}`} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
+                <Icon size={17} strokeWidth={1.9} /> <span>{label}</span>
+                {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
+              </a>
+            ))}
           </div>
         ))}
         <span className="layout__note">Nothing is changed, uploaded or published without your approval.</span>
@@ -110,9 +104,10 @@ function MainApp({ auth, onLogout, refreshProfile }) {
           </div>
         </header>
         <main className={`layout__main layout__main--${page || 'dashboard'}`}>
+          {missing.length > 0 && page !== 'signins' && <div className="notice notice--warn" role="status">Not signed in yet: <strong>{missing.join(', ')}</strong>. <a href="#/signins">Open Sign-ins</a> to read tickets from them. Everything else works meanwhile.</div>}
           {state?.storage?.warning && <div className="notice notice--warn" role="alert"><strong>Your data is not being kept.</strong> {state.storage.warning}</div>}
           {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}
-          {locked && !OPEN_WHILE_LOCKED.includes(page) ? <SignIns {...shared} /> : (views[page] || <Dashboard {...shared} />)}
+          {views[page] || <Dashboard {...shared} />}
         </main>
       </div>
     </div>

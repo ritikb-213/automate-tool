@@ -335,15 +335,8 @@ export function createApp(config, overrides = {}) {
     return reqStorage.run(getUserContext(user.id), next);
   });
 
-  /** Hosted mode: all three platform sign-ins are required before any work starts, whether or not Claude is connected. */
+  /** Platforms that are not signed in yet (shown as a reminder only; nothing is blocked). */
   const missingPlatforms = () => PLATFORMS.filter((p) => !platform(p.key).connected).map((p) => p.name);
-  const NEEDS_PLATFORMS = /^\/api\/(chat$|tasks\/[^/]+\/(analyze|autofix|approve|fix|autorepair|followup|verify|command)$|tasks\/(analyze-many|fix-many)$|platforms\/(import$|[^/]+\/read$))/;
-  app.use((req, res, next) => {
-    if (!allowRemote || req.method !== 'POST' || !NEEDS_PLATFORMS.test(req.path)) return next();
-    const missing = missingPlatforms();
-    if (!missing.length) return next();
-    return res.status(403).json({ code: 'platforms_required', error: `Sign in to ${missing.join(', ')} first (Sign-ins page). All three platform sign-ins are required.` });
-  });
 
   const handle = (fn) => async (req, res) => {
     try {
