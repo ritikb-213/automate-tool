@@ -216,3 +216,20 @@ test('Google sign-in is a real code flow: PKCE, bound state, checked claims; unc
     assert.match(wrong.headers.get('location'), /auth-error/);
   } finally { await t.stop(); }
 });
+
+test('hosted: platform work is refused until all three platform sign-ins exist, even with Claude connected', async () => {
+  const t = await boot();
+  try {
+    const reg = await call(t.base, 'POST', '/api/auth/register', { email: 'pat@example.com', password: 'Str0ng-pass!', name: 'Pat' });
+    const ver = await call(t.base, 'POST', '/api/auth/verify', { token: tokenFrom(t.mails[0]) });
+    assert.ok(reg.status === 200 && ver.cookie);
+    const state = await call(t.base, 'GET', '/api/state', null, ver.cookie);
+    assert.equal(state.json.platformsReady, false);
+    assert.equal(state.json.missingPlatforms.length, 3);
+    for (const url of ['/api/chat', '/api/tasks/analyze-many', '/api/tasks/x/analyze', '/api/platforms/asana/read']) {
+      const r = await call(t.base, 'POST', url, {}, ver.cookie);
+      assert.equal(r.status, 403, url);
+      assert.equal(r.json.code, 'platforms_required');
+    }
+  } finally { await t.stop(); }
+});

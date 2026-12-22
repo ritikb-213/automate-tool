@@ -89,6 +89,9 @@ export default function SignIns({ state, reload }) {
   return (
     <>
       <h1 className="page-title">Sign-ins</h1>
+      {state.hosted && state.platformsReady === false && (
+        <Notice tone="warn"><strong>Required:</strong> sign in to {state.missingPlatforms.join(', ')} to continue. TaskFixer opens once all three platforms are signed in, whether or not Claude is connected. Your sign-in in your own Chrome cannot be used here, so sign in once below.</Notice>
+      )}
       <p className="muted">Separate sign-ins. Each is saved with your account, works for every project, and is asked again only if it expires or you log out.</p>
 
       <Step done={claude.connected} number={1} title="Claude">

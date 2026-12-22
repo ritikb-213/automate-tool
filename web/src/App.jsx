@@ -61,6 +61,10 @@ function MainApp({ auth, onLogout, refreshProfile }) {
     window.localStorage.setItem('taskfixer-theme', theme);
   }, [theme]);
   const shared = { state, reload };
+  // Hosted: the app stays locked on the Sign-ins page until Asana, OpusMaker and DD Ticket are all signed in
+  // (Claude being connected or not makes no difference).
+  const locked = !!state?.hosted && state.platformsReady === false;
+  useEffect(() => { if (locked && page !== 'signins' && page !== 'account') window.location.hash = '#/signins'; }, [locked, page]);
   const views = {
     projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
     account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
@@ -74,7 +78,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
           <div key={group} className="layout__group">
             <span className="layout__label">{group}</span>
             {[...NAV, ACCOUNT_NAV].filter(([path]) => paths.includes(path) && (path !== 'account' || auth?.authRequired)).map(([path, label, Icon]) => (
-              <a key={path} aria-label={label} title={label} href={`#/${path}`} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
+              <a key={path} aria-label={label} title={label} href={`#/${locked && !['signins', 'account'].includes(path) ? 'signins' : path}`} aria-current={(page || '') === path ? 'page' : undefined} className={`layout__link${(page || '') === path ? ' layout__link--active' : ''}`}>
                 <Icon size={17} strokeWidth={1.9} /> <span>{label}</span>
                 {path === 'tasks' && state?.newTasks > 0 && <span className="layout__badge">{state.newTasks}</span>}
               </a>
@@ -104,7 +108,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
         <main className={`layout__main layout__main--${page || 'dashboard'}`}>
           {state?.storage?.warning && <div className="notice notice--warn" role="alert"><strong>Your data is not being kept.</strong> {state.storage.warning}</div>}
           {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}
-          {views[page] || <Dashboard {...shared} />}
+          {locked && page !== 'signins' && page !== 'account' ? <SignIns {...shared} /> : (views[page] || <Dashboard {...shared} />)}
         </main>
       </div>
     </div>
