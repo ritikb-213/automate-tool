@@ -44,28 +44,39 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     // A container runs as root, which Chromium refuses without these.
     ...(!signIn && process.env.HOST === '0.0.0.0' ? { args: ['--no-sandbox', '--disable-dev-shm-usage'] } : {}),
   });
-  // Many sites sign you in with cookies that have no expiry date, and a browser drops those when it closes.
-  // On a server the browser closes on every restart, so those cookies are kept in a file next to the profile
-  // and given a long life when the browser starts again. The profile itself already holds the same secrets.
+  // On a server the browser and its profile are lost on every restart, so the sign-in is kept in a file next to the
+  // profile: cookies, and the local storage some sites keep their sign-in in. Cookies with no expiry date get a long life.
   const cookieFile = `${profile}.cookies.json`;
   const KEEP_DAYS = 30;
   const restoreCookies = async (context) => {
     if (!remoteSignIn) return;
+    let saved;
+    try { saved = JSON.parse(fs.readFileSync(cookieFile, 'utf8')); } catch { return; /* nothing saved yet */ }
     try {
-      const saved = JSON.parse(fs.readFileSync(cookieFile, 'utf8'));
+      // Files written by earlier versions hold just the list of cookies.
+      const { cookies = [], origins = [] } = Array.isArray(saved) ? { cookies: saved } : saved;
       const horizon = Math.floor(Date.now() / 1000) + KEEP_DAYS * 86400;
-      const fresh = saved.filter((c) => c.expires === -1 || c.expires > Date.now() / 1000).map((c) => ({ ...c, expires: c.expires === -1 ? horizon : c.expires }));
+      const fresh = cookies.filter((c) => c.expires === -1 || c.expires > Date.now() / 1000).map((c) => ({ ...c, expires: c.expires === -1 ? horizon : c.expires }));
       if (fresh.length) await context.addCookies(fresh);
-    } catch { /* nothing saved yet */ }
+      for (const { origin, localStorage: items } of origins) {
+        // Local storage can only be written from a page of that site. An empty stand-in page is used, so nothing is requested from it.
+        const page = await context.newPage();
+        try {
+          await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title></title>' }));
+          await page.goto(`${origin}/`);
+          await page.evaluate((list) => { for (const { name, value } of list) if (localStorage.getItem(name) === null) localStorage.setItem(name, value); }, items);
+        } catch { /* one site failing must not stop the others */ } finally { await page.close().catch(() => {}); }
+      }
+    } catch { /* a damaged file: the person signs in again */ }
   };
   const saveCookies = async () => {
     if (!remoteSignIn || !opening) return;
     try {
       const context = await opening;
-      const cookies = await context.cookies();
-      if (!cookies.length) return;
+      const state = await context.storageState();
+      if (!state.cookies.length && !state.origins.length) return;
       fs.mkdirSync(path.dirname(cookieFile), { recursive: true });
-      fs.writeFileSync(cookieFile, JSON.stringify(cookies), { mode: 0o600 });
+      fs.writeFileSync(cookieFile, JSON.stringify(state), { mode: 0o600 });
     } catch { /* the browser is closing */ }
   };
   const cookieTimer = remoteSignIn ? setInterval(saveCookies, 30_000) : null;
