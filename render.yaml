@@ -33,6 +33,9 @@ services:
         sync: false            # optional, read-only
       - key: ALLOWED_ORIGINS
         sync: false            # optional: your Vercel address, e.g. https://taskfixer.vercel.app
+      # Locked out? Set this to your email, open the service logs for a one-time reset link, then delete it.
+      - key: RESET_LINK_EMAIL
+        sync: false
       - key: DATABASE_URL
         sync: false            # optional safety net: a MySQL address (mysql://user:pass@host:3306/db) or PostgreSQL address. Accounts and sign-ins are copied there (encrypted) and restored after a restart
       - key: DATA_ENCRYPTION_KEY

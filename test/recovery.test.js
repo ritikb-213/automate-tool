@@ -43,3 +43,17 @@ test('wrong codes run out and old codes expire', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 60_000 });
   await assert.rejects(auth.deviceReset({ email: 'sam@example.com', code: next, password: PW }, mine, ctx), /expired/);
 });
+
+test('the host reset link works once, keeps the account and forgets old browsers', async () => {
+  const auth = createUserAuth(fs.mkdtempSync(path.join(os.tmpdir(), 'tf-link-')), { publicUrl: 'https://tf.example.com' });
+  const { user } = await auth.register({ email: 'sam@example.com', password: 'Str0ng-pass!' }, ctx);
+  const old = remember(auth, user.id);
+  assert.equal(auth.hostResetLink('nobody@example.com'), null);
+  const link = auth.hostResetLink('sam@example.com');
+  assert.match(link, /^https:\/\/tf\.example\.com\/#\/reset\?token=/);
+  const token = decodeURIComponent(link.split('token=')[1]);
+  await auth.reset(token, PW);
+  await assert.rejects(auth.reset(token, PW), /invalid or has expired/);
+  assert.equal(auth.deviceCode('sam@example.com', old, ctx), null);
+  assert.equal((await auth.login({ identifier: 'sam@example.com', password: PW }, ctx)).id, user.id);
+});

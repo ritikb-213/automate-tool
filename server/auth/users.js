@@ -309,6 +309,20 @@ export function createUserAuth(dataDir, options = {}) {
     return user.id;
   }
 
+  /**
+   * For someone locked out, asked for by setting RESET_LINK_EMAIL on the host: proof of ownership is access to the host
+   * itself. Returns a one-time link to the choose-a-new-password page, or null when there is no such account.
+   */
+  function hostResetLink(emailInput) {
+    const email = normEmail(emailInput);
+    const list = users();
+    const user = list.find((u) => u.email === email || u.username === email);
+    if (!user) return null;
+    const token = issueToken(user, 'reset', 30 * 60_000);
+    saveUsers(list);
+    return `${String(publicUrl || '').replace(/\/$/, '')}/#/reset?token=${encodeURIComponent(token)}`;
+  }
+
   function verifyEmail(token) {
     const list = users();
     const user = takeToken(list, 'verify', token);
@@ -427,7 +441,7 @@ export function createUserAuth(dataDir, options = {}) {
 
   return {
     inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn, 
-    register, login, forgot, reset, trustDevice, deviceCode, deviceReset, verifyEmail, resend,
+    register, login, forgot, reset, trustDevice, deviceCode, deviceReset, hostResetLink, verifyEmail, resend,
     createSession, readSession, setCookie, clearCookie, endSession,
     profile, updateName, changePassword, revokeOthers, deleteAccount,
     googleStart, googleFinish, clearOauthCookie: (res) => res.append('Set-Cookie', `${OAUTH_COOKIE}=; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`),

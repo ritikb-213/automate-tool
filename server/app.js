@@ -263,6 +263,12 @@ export function createApp(config, overrides = {}) {
   app.use(express.json({ limit: '50mb' }));
 
   // ---- Accounts (hosted). Every answer here is generic enough not to reveal which accounts exist.
+  if (config.resetLinkEmail) {
+    const link = userAuth.hostResetLink(config.resetLinkEmail);
+    console.log(link
+      ? `PASSWORD RESET LINK for ${config.resetLinkEmail} (works once, for 30 minutes):\n${link}\nDelete the RESET_LINK_EMAIL variable after using it.`
+      : `PASSWORD RESET: there is no account for ${config.resetLinkEmail}. Check the spelling in RESET_LINK_EMAIL.`);
+  }
   const ctxOf = (req) => ({ ip: req.ip });
   const authRoute = (fn) => async (req, res) => {
     try {

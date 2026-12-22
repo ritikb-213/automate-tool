@@ -33,7 +33,7 @@ export function desktopDir(env = process.env, home = os.homedir()) {
 /** True on a hosted server (the Docker image sets HOST=0.0.0.0): settings come from the host's environment variables. */
 export const isHosted = (env = process.env) => env.HOST === '0.0.0.0';
 
-const HOSTED_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS', 'OWNER_RESET_CODE'];
+const HOSTED_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS', 'OWNER_RESET_CODE', 'RESET_LINK_EMAIL'];
 // Secrets are taken out of process.env once read, so commands run for a project (npm, git, node) never inherit them.
 const SECRET_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE', 'OWNER_RESET_CODE'];
 
@@ -59,6 +59,7 @@ export function loadConfig(overrides = {}) {
     // A server has no Claude Code sign-in to use, so it defaults to the Anthropic API.
     aiProvider: (env.AI_PROVIDER || (hosted ? 'api' : 'cli')) === 'api' ? 'api' : 'cli',
     hosted,
+    resetLinkEmail: env.RESET_LINK_EMAIL || '',
     projectsDir: path.resolve(env.TASKFIXER_PROJECTS_DIR || path.join(dataDir, '..', 'projects')),
     sessionSecret: env.SESSION_SECRET || '',
     databaseUrl: env.DATABASE_URL || '',
