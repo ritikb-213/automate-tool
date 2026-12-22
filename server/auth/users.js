@@ -22,6 +22,10 @@ const COMMON = new Set(['password', '12345678', '123456789', '1234567890', 'qwer
 const sha = (v) => crypto.createHash('sha256').update(String(v)).digest('base64url');
 const random = (n = 32) => crypto.randomBytes(n).toString('base64url');
 const fail = (message, status = 400, code) => Object.assign(new Error(message), { status, code });
+// Recovery codes reset a forgotten password without any mail service. No look-alike characters (0/O, 1/I).
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newRecoveryCode = () => Array.from({ length: 16 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('').match(/.{4}/g).join('-');
+const codeHash = (v) => sha(String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
 const normEmail = (v) => String(v || '').trim().toLowerCase();
 const isEmail = (v) => v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 
@@ -182,6 +186,9 @@ export function createUserAuth(dataDir, options = {}) {
       emailVerified: legacy || !mailOn, createdAt: new Date().toISOString(),
     };
     const needsVerification = !legacy && mailOn;
+    // Shown once, at sign-up. Only its hash is kept.
+    const recoveryCode = needsVerification ? undefined : newRecoveryCode();
+    if (recoveryCode) user.recoveryHash = codeHash(recoveryCode);
     if (needsVerification) {
       const token = issueToken(user, 'verify', DAY);
       list.push(user);
@@ -191,7 +198,7 @@ export function createUserAuth(dataDir, options = {}) {
     }
     list.push(user);
     saveUsers(list);
-    return { user: view(user), needsVerification: false };
+    return { user: view(user), needsVerification: false, recoveryCode };
   }
 
   async function login(input, ctx = {}) {
@@ -244,6 +251,42 @@ export function createUserAuth(dataDir, options = {}) {
     endAllSessions(user.id);
   }
 
+  /** Forgot password without email: the recovery code proves it is you. Each code works once. */
+  async function recover(input, ctx = {}) {
+    const email = normEmail(input.email);
+    limiter.hit(`recover-ip:${ctx.ip}`, 10, 60 * 60_000);
+    limiter.hit(`recover:${email}`, 5, 60 * 60_000, 'Too many wrong tries for this account. Wait an hour.');
+    const problems = passwordProblems(input.password, email);
+    if (problems.length) throw fail(problems.join('. '));
+    const list = users();
+    const user = list.find((u) => u.email === email || u.username === email);
+    const given = Buffer.from(codeHash(input.code));
+    const expected = Buffer.from(user?.recoveryHash || codeHash(random()));
+    // One answer for a wrong email and a wrong code.
+    if (!crypto.timingSafeEqual(given, expected) || !user?.recoveryHash) throw fail('That email and recovery code do not match.', 400);
+    const recoveryCode = newRecoveryCode();
+    user.recoveryHash = codeHash(recoveryCode);
+    user.salt = random(16);
+    user.passwordHash = await hash(input.password, user.salt);
+    saveUsers(list);
+    endAllSessions(user.id);
+    limiter.clear(`recover:${email}`);
+    limiter.clear(`login:${email}`);
+    return { recoveryCode };
+  }
+  /** A signed-in person makes (or replaces) their code. The password is asked, so a borrowed screen is not enough. */
+  async function makeRecoveryCode(id, password) {
+    const list = users();
+    const u = list.find((x) => x.id === id);
+    if (!u) throw fail('Account not found', 404);
+    limiter.hit(`code:${id}`, 8, 15 * 60_000);
+    if (u.passwordHash && !(await checkHash(password, u))) throw fail('Your password is not right', 400);
+    const recoveryCode = newRecoveryCode();
+    u.recoveryHash = codeHash(recoveryCode);
+    saveUsers(list);
+    return { recoveryCode };
+  }
+
   function verifyEmail(token) {
     const list = users();
     const user = takeToken(list, 'verify', token);
@@ -268,7 +311,7 @@ export function createUserAuth(dataDir, options = {}) {
     const u = byId(id);
     if (!u) throw fail('Account not found', 404);
     return {
-      ...view(u), emailVerified: !!u.emailVerified, hasPassword: !!u.passwordHash, google: !!u.googleSub, createdAt: u.createdAt,
+      ...view(u), emailVerified: !!u.emailVerified, hasPassword: !!u.passwordHash, hasRecoveryCode: !!u.recoveryHash, google: !!u.googleSub, createdAt: u.createdAt,
       sessions: sessions().filter((s) => s.userId === id).sort((a, b) => b.last - a.last).map((s) => ({ id: s.id, agent: s.agent, created: s.created, last: s.last, current: s.id === currentSession })),
     };
   }
@@ -361,7 +404,7 @@ export function createUserAuth(dataDir, options = {}) {
 
   return {
     inviteRequired: !!signupCode, mailEnabled: mailOn, googleEnabled: googleOn,
-    register, login, forgot, reset, verifyEmail, resend,
+    register, login, forgot, reset, recover, makeRecoveryCode, verifyEmail, resend,
     createSession, readSession, setCookie, clearCookie, endSession,
     profile, updateName, changePassword, revokeOthers, deleteAccount,
     googleStart, googleFinish, clearOauthCookie: (res) => res.append('Set-Cookie', `${OAUTH_COOKIE}=; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`),

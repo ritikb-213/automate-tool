@@ -67,6 +67,9 @@ export default function Auth({ onDone, config = {} }) {
   });
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState('');
+  const [code, setCode] = useState('');
+  // A new recovery code is shown once, before moving on.
+  const [newCode, setNewCode] = useState(null);
 
   useEffect(() => { document.documentElement.dataset.theme = 'light'; }, []);
   useEffect(() => { if (initial.route) window.history.replaceState(null, '', window.location.pathname); }, []); // the link's token is used once, then removed from the address bar
@@ -94,9 +97,20 @@ export default function Auth({ onDone, config = {} }) {
   const submitLogin = run(async () => { const res = await api('/auth/login', { identifier, password }); onDone(res.user); });
   const submitRegister = run(async () => {
     const res = await api('/auth/register', { email: identifier, name, password, inviteCode: invite });
-    if (res.needsVerification) { setSentTo(identifier); setMode('sent'); } else onDone(res.user);
+    if (res.needsVerification) { setSentTo(identifier); setMode('sent'); }
+    else if (res.recoveryCode) { setNewCode({ code: res.recoveryCode, user: res.user }); setMode('code'); }
+    else onDone(res.user);
   });
   const submitForgot = run(async () => { await api('/auth/forgot', { email: identifier }); setSentTo(identifier); setMode('forgot-sent'); });
+  const submitRecover = run(async () => {
+    const res = await api('/auth/recover', { email: identifier, code, password });
+    setCode(''); setPassword(''); setNewCode({ code: res.recoveryCode, user: null }); setMode('code');
+  });
+  const afterCode = () => {
+    if (newCode.user) return onDone(newCode.user);
+    go('login');
+    return setMessage({ tone: 'success', text: 'Your password was changed. Sign in with the new one.' });
+  };
   const submitReset = run(async () => { await api('/auth/reset', { token, password }); setMode('login'); setPassword(''); setMessage({ tone: 'success', text: 'Your password was changed. Sign in with the new one.' }); });
   const resend = async () => {
     setBusy(true);
@@ -134,21 +148,29 @@ export default function Auth({ onDone, config = {} }) {
         </div>
       </div>
     );
-  } else if (mode === 'forgot' && !config.mailEnabled) {
-    // Without a mail service no reset link can be sent, so the way back in is the Google account itself.
+  } else if (mode === 'code') {
     body = (
       <div>
-        <h2 className="auth__title">Forgot your password?</h2>
-        {config.googleEnabled ? (
-          <>
-            <p className="muted">Reset emails are not set up on this server. Sign in with your Google account instead. It needs no password.</p>
-            <a className="button button--google" href={googleHref}><GoogleLogo /> Continue with Google</a>
-          </>
-        ) : (
-          <p className="muted">Reset emails and Google sign-in are not set up on this server yet. Ask its owner to reset your password, or create a new account with another email.</p>
-        )}
-        <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
+        <h2 className="auth__title">Save your recovery code</h2>
+        <p className="muted">If you forget your password, this code is how you get back in. It is shown only now, and works once.</p>
+        <p style={{ fontFamily: 'monospace', fontSize: 20, textAlign: 'center', userSelect: 'all' }}>{newCode.code}</p>
+        <button type="button" className="button button--secondary auth__submit" onClick={() => navigator.clipboard?.writeText(newCode.code)}>Copy code</button>
+        <button type="button" className="button button--primary auth__submit" onClick={afterCode}>I have saved it</button>
       </div>
+    );
+  } else if (mode === 'recover' || (mode === 'forgot' && !config.mailEnabled)) {
+    body = (
+      <form onSubmit={submitRecover}>
+        <h2 className="auth__title">Forgot your password?</h2>
+        <p className="muted">Enter your email, your recovery code and a new password.</p>
+        {banner}
+        <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="email" required /></div>
+        <div className="field"><label className="field__label" htmlFor="a-code">Recovery code</label><input id="a-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" required /></div>
+        <PasswordInput id="a-newpw" label="New password" value={password} onChange={setPassword} autoComplete="new-password" meter hint="At least 8 characters, mixing letters with numbers or symbols." />
+        <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Change password')}</button>
+        {config.googleEnabled && <a className="button button--google" href={googleHref}><GoogleLogo /> Continue with Google</a>}
+        <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
+      </form>
     );
   } else if (mode === 'forgot') {
     body = (
@@ -158,6 +180,7 @@ export default function Auth({ onDone, config = {} }) {
         {banner}
         <div className="field"><label className="field__label" htmlFor="a-email">Email</label><input id="a-email" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="email" required /></div>
         <button className="button button--primary auth__submit" type="submit" disabled={busy}>{submitLabel('Send reset link')}</button>
+        <button type="button" className="link-button auth__back" onClick={() => go('recover')}>Use a recovery code instead</button>
         <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
       </form>
     );

@@ -19,6 +19,8 @@ export default function Account({ onLogout, onProfile }) {
   const [confirmPw, setConfirmPw] = useState('');
   const [deleteText, setDeleteText] = useState('');
   const [saved, setSaved] = useState('');
+  const [codePw, setCodePw] = useState('');
+  const [code, setCode] = useState('');
   if (error) return <Notice tone="danger">Your account could not be loaded. {error}</Notice>;
   if (!me) return <div className="skeleton skeleton--card" aria-busy="true" aria-label="Loading your account" />;
   const shownName = name ?? me.name;
@@ -49,6 +51,13 @@ export default function Account({ onLogout, onProfile }) {
           <input type="password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
         </Field>
         <Action disabled={!pw.next || (me.hasPassword && !pw.current)} onClick={async () => { await api('/account/password', { current: pw.current, next: pw.next }); setPw({ current: '', next: '' }); await reload(); note('Your password was changed.'); }}>Update password</Action>
+      </Card>
+
+      <Card title="Recovery code">
+        <p className="muted">{me.hasRecoveryCode ? 'You have a recovery code. Making a new one stops the old one working.' : 'Make a recovery code now. Without it, a forgotten password cannot be reset.'}</p>
+        {me.hasPassword && <Field label="Your password"><input type="password" value={codePw} onChange={(e) => setCodePw(e.target.value)} autoComplete="current-password" /></Field>}
+        {code && <Notice tone="warn">Save this now, it is shown only once: <strong style={{ fontFamily: 'monospace', userSelect: 'all' }}>{code}</strong></Notice>}
+        <Action disabled={me.hasPassword && !codePw} onClick={async () => { const res = await api('/account/recovery', { password: codePw }); setCode(res.recoveryCode); setCodePw(''); await reload(); }}>{me.hasRecoveryCode ? 'Make a new code' : 'Make recovery code'}</Action>
       </Card>
 
       <Card title="Where you are signed in" actions={me.sessions.length > 1 && (

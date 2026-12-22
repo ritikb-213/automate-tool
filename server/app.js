@@ -289,9 +289,9 @@ export function createApp(config, overrides = {}) {
     });
   });
   app.post('/api/auth/register', authRoute(async (req, res) => {
-    const { user, needsVerification } = await userAuth.register(req.body || {}, ctxOf(req));
+    const { user, needsVerification, recoveryCode } = await userAuth.register(req.body || {}, ctxOf(req));
     if (user) userAuth.setCookie(res, userAuth.createSession(user, req), req);
-    return { user, needsVerification };
+    return { user, needsVerification, recoveryCode };
   }));
   app.post('/api/auth/login', authRoute(async (req, res) => {
     const user = await userAuth.login(req.body || {}, ctxOf(req));
@@ -305,6 +305,7 @@ export function createApp(config, overrides = {}) {
   });
   app.post('/api/auth/forgot', authRoute(async (req) => { await userAuth.forgot(req.body?.email, ctxOf(req)); }));
   app.post('/api/auth/reset', authRoute(async (req) => { await userAuth.reset(req.body?.token, req.body?.password); }));
+  app.post('/api/auth/recover', authRoute((req) => userAuth.recover(req.body || {}, ctxOf(req))));
   app.post('/api/auth/verify', authRoute(async (req, res) => {
     const user = userAuth.verifyEmail(req.body?.token);
     userAuth.setCookie(res, userAuth.createSession(user, req), req);
@@ -340,6 +341,7 @@ export function createApp(config, overrides = {}) {
   app.get('/api/account', authRoute((req) => { const u = mustBeSignedIn(req); return userAuth.profile(u.id, u.sessionId); }));
   app.post('/api/account/profile', authRoute((req) => { userAuth.updateName(mustBeSignedIn(req).id, req.body?.name); }));
   app.post('/api/account/password', authRoute(async (req) => { const u = mustBeSignedIn(req); await userAuth.changePassword(u.id, req.body?.current, req.body?.next, u.sessionId); }));
+  app.post('/api/account/recovery', authRoute((req) => userAuth.makeRecoveryCode(mustBeSignedIn(req).id, req.body?.password)));
   app.post('/api/account/sessions/revoke-others', authRoute((req) => { const u = mustBeSignedIn(req); userAuth.revokeOthers(u.id, u.sessionId); }));
   app.post('/api/account/delete', authRoute(async (req, res) => {
     const u = mustBeSignedIn(req);
