@@ -96,7 +96,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
               {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
               <span>{theme === 'light' ? 'Dark' : 'Light'}</span>
             </button>
-            <ClaudeButton claude={state?.claude} reload={reload} />
+            <ClaudeButton claude={state?.claude} ai={state?.ai} reload={reload} />
             {auth?.authRequired && auth?.user && (
               <>
                 <a className="usermenu" href="#/account" title="Your account"><span className="usermenu__avatar" aria-hidden="true">{(auth.user.name || auth.user.email || auth.user.username || '?').trim()[0].toUpperCase()}</span><span className="usermenu__name">{auth.user.name || auth.user.email || auth.user.username}</span></a>

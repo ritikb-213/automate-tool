@@ -12,7 +12,8 @@ import { createMailer } from './auth/mailer.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
 import { findBrowser } from './browser/normalWindow.js';
 import { openInVsCode, vsCodeCandidates } from './editor.js';
-import { createProvider, createUserProvider, MODEL, EFFORT } from './ai/provider.js';
+import { createProvider, createUserProvider, createAiRouter, MODEL, EFFORT } from './ai/provider.js';
+import { geminiProvider } from './ai/gemini.js';
 import { SYSTEM, CHAT, TICKET, TICKET_CHAT, wrap, parseJson } from './ai/prompts.js';
 import { parseFigmaUrl } from './figma/figma.js';
 import { createPipeline, touchedPaths } from './workflow/pipeline.js';
@@ -56,10 +57,11 @@ export function createApp(config, overrides = {}) {
   const userContexts = new Map();
   const signInBrowser = overrides.signInBrowser || findBrowser();
   // Locally there is one Claude sign-in. On a server each person has their own, so the provider follows the request.
+  const geminiEngine = overrides.gemini || geminiProvider(config);
   const localProvider = overrides.provider || (allowRemote ? null : createProvider(config));
   const provider = new Proxy({}, {
     get(_, prop) {
-      const target = localProvider || (reqStorage.getStore() || getUserContext('local')).provider;
+      const target = (reqStorage.getStore() || getUserContext('local')).provider;
       const val = target[prop];
       return typeof val === 'function' ? val.bind(target) : val;
     },
@@ -99,11 +101,15 @@ export function createApp(config, overrides = {}) {
     const uSavePlatform = (key, changes) => uSettings.update({ platforms: { ...uSettings.read().platforms, [key]: { ...uSettings.read().platforms[key], ...changes } } });
     const uNoteSignIn = (key, needsSignIn) => uSavePlatform(key, { connected: !needsSignIn, expired: needsSignIn && (uPlatform(key).connected || uPlatform(key).expired) });
     const uPlatformFor = (url) => PLATFORMS.find((p) => { const home = uPlatform(p.key).url; return home && new URL(home).host === new URL(url).host; })?.key;
-    const uProvider = localProvider || createUserProvider(config, dataDir, () => uSettings.read().aiMode || 'login');
+    const claudeProvider = localProvider || createUserProvider(config, dataDir, () => uSettings.read().aiMode || 'login');
+    const claudeUsable = async () => {
+      if (!allowRemote && !uSettings.read().claudeConnected) return false;
+      return !!((await claudeProvider.status?.()) ?? { signedIn: true }).signedIn;
+    };
+    // Gemini answers by default; Claude (if connected) is an optional extra and the backup.
+    const uProvider = createAiRouter({ claude: claudeProvider, gemini: geminiEngine, claudeUsable, preferred: () => (uSettings.read().aiPreferred === 'claude' ? 'claude' : 'gemini') });
     const uRequireClaude = async () => {
-      if (!allowRemote && !uSettings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
-      const status = (await uProvider.status?.()) ?? { installed: true, signedIn: true };
-      if (!status.signedIn) throw new Error(allowRemote ? 'Sign in with Claude first (Sign-ins page).' : 'Claude is signed out. Press Connect Claude again.');
+      if (!(await uProvider.info()).ready) throw new Error('No AI engine is ready. Add GEMINI_API_KEY (a free Google Gemini key) in the server\'s environment variables, or connect Claude (optional).');
     };
     const uPipeline = createPipeline({
       config: { ...config, dataDir },
@@ -150,9 +156,9 @@ export function createApp(config, overrides = {}) {
     const status = (await provider.status?.()) ?? { installed: true, signedIn: true };
     return { ...status, connected: (allowRemote || settings.read().claudeConnected) && status.signedIn, provider: provider.name, ...(allowRemote ? { mode: settings.read().aiMode || 'login', serverKey: !!config.anthropicApiKey } : {}) };
   };
+  /** Work needs one AI engine, any one: Gemini by default, Claude only if it is connected. Claude is never required. */
   const requireClaude = async () => {
-    if (!allowRemote && !settings.read().claudeConnected) throw new Error('Connect Claude first (button at the top right).');
-    if (!(await claudeState()).signedIn) throw new Error(allowRemote ? 'Sign in with Claude first (Sign-ins page).' : 'Claude is signed out. Press Connect Claude again.');
+    if (!(await provider.info()).ready) throw new Error('No AI engine is ready. Add GEMINI_API_KEY (a free Google Gemini key) in the server\'s environment variables, or connect Claude (optional).');
   };
 
   const mustGet = (kind, id) => {
@@ -372,7 +378,7 @@ export function createApp(config, overrides = {}) {
       }
     }
     return {
-      claude: await claudeState(), settings: settings.read(),
+      claude: await claudeState(), ai: await provider.info(), settings: settings.read(),
       platforms: PLATFORMS.map((p) => {
         const saved = platform(p.key);
         const { signingIn, phase, error } = signIns[p.key];
@@ -414,6 +420,11 @@ export function createApp(config, overrides = {}) {
     if (!['login', 'server'].includes(mode)) throw new Error('Unknown choice');
     if (mode === 'server' && !config.anthropicApiKey) throw new Error('This server has no shared Claude key');
     settings.update({ aiMode: mode });
+  }));
+  app.post('/api/ai/preferred', handle((req) => {
+    const engine = req.body.engine === 'claude' ? 'claude' : 'gemini';
+    settings.update({ aiPreferred: engine });
+    return { preferred: engine };
   }));
   app.post('/api/claude/disconnect', handle(() => { settings.update({ claudeConnected: false }); }));
   app.post('/api/claude/logout', handle(async (req) => {

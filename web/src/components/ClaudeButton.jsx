@@ -3,7 +3,7 @@ import { LogIn, Unplug } from 'lucide-react';
 import { api } from '../api.js';
 import { Action } from './ui.jsx';
 
-export default function ClaudeButton({ claude, reload }) {
+export default function ClaudeButton({ claude, reload, ai }) {
   const [waiting, setWaiting] = useState(false);
 
   const connect = async () => {
@@ -31,7 +31,7 @@ export default function ClaudeButton({ claude, reload }) {
   if (claude.mode) {
     return claude.signedIn
       ? <span className="claude"><span className="claude__dot" /><span className="claude__who">Claude connected{claude.email ? ` · ${claude.email}` : ''}</span></span>
-      : <a className="button button--primary" href="#/signins">Sign in with Claude</a>;
+      : <span className="claude">{ai?.ready && <span className="claude__who">AI: {ai.active}</span>}<a className="button" href="#/signins">Add Claude (optional)</a></span>;
   }
   if (claude.connected) {
     return (
@@ -44,9 +44,10 @@ export default function ClaudeButton({ claude, reload }) {
   }
   return (
     <span className="claude">
+      {ai?.ready && <span className="claude__who">AI: {ai.active}</span>}
       {waiting && <span className="muted">Finish signing in on Claude’s page (choose “Continue with Google”)…</span>}
-      {!waiting && <span className="muted">Sign in on Claude’s own page; Google works there.</span>}
-      <Action icon={LogIn} onClick={connect}>Connect Claude</Action>
+      
+      <Action variant="secondary" icon={LogIn} onClick={connect}>Connect Claude (optional)</Action>
     </span>
   );
 }

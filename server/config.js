@@ -33,9 +33,9 @@ export function desktopDir(env = process.env, home = os.homedir()) {
 /** True on a hosted server (the Docker image sets HOST=0.0.0.0): settings come from the host's environment variables. */
 export const isHosted = (env = process.env) => env.HOST === '0.0.0.0';
 
-const HOSTED_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS'];
+const HOSTED_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'MAIL_FROM', 'PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'TRUST_PROXY_HOPS', 'AI_PROVIDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'FIGMA_TOKEN', 'PORT', 'TASKFIXER_DATA_DIR', 'TASKFIXER_BACKUP_DIR', 'TASKFIXER_PROJECTS_DIR', 'SESSION_SECRET', 'SIGNUP_CODE', 'ALLOWED_ORIGINS'];
 // Secrets are taken out of process.env once read, so commands run for a project (npm, git, node) never inherit them.
-const SECRET_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE'];
+const SECRET_KEYS = ['DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'GOOGLE_CLIENT_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'FIGMA_TOKEN', 'SESSION_SECRET', 'SIGNUP_CODE'];
 
 export function loadConfig(overrides = {}) {
   const hosted = isHosted();
@@ -74,6 +74,9 @@ export function loadConfig(overrides = {}) {
     // The model is fixed to Sonnet 5.5; a different AI_MODEL in .env is reported on the Settings page, not used.
     aiModel: env.AI_MODEL || 'claude-sonnet-5-5',
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
+    // Google Gemini (free tier) is the default AI engine; Claude is optional.
+    geminiApiKey: env.GEMINI_API_KEY || env.GOOGLE_API_KEY || '',
+    geminiModel: env.GEMINI_MODEL || '',
     claudeCommand: env.CLAUDE_COMMAND || 'claude',
     figmaToken: env.FIGMA_TOKEN || '',
   };

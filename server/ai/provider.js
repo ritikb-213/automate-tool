@@ -169,3 +169,52 @@ export function createUserProvider(config, dataDir, readMode) {
     complete: (request) => pick().complete(request),
   };
 }
+
+/**
+ * Chooses the AI engine for every request. Google Gemini is the default; Claude is an optional extra.
+ * If the first engine is missing or fails (quota, outage, signed out), the next one answers, so work never stops
+ * just because one engine is unavailable. `claude` is the Claude provider (it keeps the Claude sign-in methods).
+ */
+export function createAiRouter({ claude, gemini, claudeUsable, preferred = () => 'gemini' }) {
+  const state = { last: '', fellBack: false, lastError: '' };
+  const engines = async () => {
+    const list = [];
+    if (gemini?.configured()) list.push({ id: 'gemini', provider: gemini });
+    if (await claudeUsable().catch(() => false)) list.push({ id: 'claude', provider: claude });
+    if (preferred() === 'claude') list.reverse();
+    return list;
+  };
+  return {
+    get name() { return claude.name; },
+    status: (...a) => claude.status?.(...a),
+    signIn: (...a) => claude.signIn(...a),
+    submitCode: (...a) => claude.submitCode?.(...a),
+    signOut: (...a) => claude.signOut?.(...a),
+    gemini,
+    /** What would answer a request right now. */
+    async info() {
+      const list = await engines();
+      return {
+        ready: list.length > 0, active: list[0]?.provider.name || '', backup: list[1]?.provider.name || '',
+        gemini: { configured: !!gemini?.configured(), model: gemini?.models?.[0] || '' }, preferred: preferred(),
+        last: state.last, fellBack: state.fellBack, lastError: state.lastError,
+      };
+    },
+    async complete(request) {
+      const list = await engines();
+      if (!list.length) throw new Error('No AI engine is ready. Add GEMINI_API_KEY (a free Google Gemini key) in the server\'s environment variables; Claude is optional.');
+      let first;
+      for (const [i, { provider }] of list.entries()) {
+        try {
+          const answer = await provider.complete(request);
+          Object.assign(state, { last: provider.name, fellBack: i > 0, lastError: first ? first.message.slice(0, 300) : '' });
+          return answer;
+        } catch (err) {
+          first = first || err;
+          if (i === list.length - 1) throw list.length > 1 ? new Error(`${first.message} (the backup engine also failed: ${err.message})`) : err;
+        }
+      }
+      throw first;
+    },
+  };
+}

@@ -94,7 +94,8 @@ export default function SignIns({ state, reload }) {
       )}
       <p className="muted">Separate sign-ins. Each is saved with your account, works for every project, and is asked again only if it expires or you log out.</p>
 
-      <Step done={claude.connected} number={1} title="Claude">
+      <Step done={claude.connected} number={1} title="Claude (optional)">
+        <p className="muted">TaskFixer works without Claude: Google Gemini is the default AI engine{state.ai?.ready ? ` (${state.ai.active} is ready)` : ''}. Connect Claude only if you want it as an extra engine.</p>
         {state.hosted ? <HostedClaude claude={claude} reload={reload} /> : <>
         {!claude.installed && <Notice tone="warn">Claude Code is not installed. <a href="#/settings">See Settings</a> for the one-line install command.</Notice>}
         {claude.signedIn ? (

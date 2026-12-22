@@ -15,7 +15,7 @@ export default function Dashboard({ state, reload: reloadState }) {
     ['Ready for Push', count('ready_for_push')], ['Completed Tasks', count('completed')], ['Failed Verification', count('verification_failed', 'failed')],
   ];
   const steps = [
-    [state?.claude.connected, state?.hosted ? 'Sign in with Claude' : 'Connect Claude', state?.hosted ? 'Open Sign-ins and sign in with your own Claude account.' : 'Use the button at the top right.', state?.hosted ? '#/signins' : ''],
+    [state?.ai?.ready, 'AI engine ready', state?.ai?.ready ? `${state.ai.active} answers by default${state.ai.backup ? `, ${state.ai.backup} is the backup` : ''}.` : 'Add GEMINI_API_KEY (a free Google Gemini key) on the server. Claude is optional.', '#/settings'],
     [projects.length > 0, state?.hosted ? 'Add your project from its repository' : 'Add your project folder and website', state?.hosted ? 'Paste a public Git repository address.' : 'Pick the folder; no paths to type.', '#/projects'],
     [tasks.length > 0, 'Give it a client ticket', 'Paste its link above, or read a task list under Tickets.', '#/tasks'],
   ];
