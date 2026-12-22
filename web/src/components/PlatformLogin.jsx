@@ -5,8 +5,10 @@ import { Action, CONNECTION, Field, Notice } from './ui.jsx';
 import BrowserView from './BrowserView.jsx';
 
 /** Login, Use Another Account and Log out for one platform. Its own login page opens in a separate window. */
-export default function PlatformLogin({ platform, reload, hosted = false }) {
+export default function PlatformLogin({ platform, reload, hosted: hostedProp = false, checkUrl = '' }) {
   const { key, name, url, connected, signingIn, error, status } = platform;
+  // The server says whether it is hosted, so every screen shows the live browser instead of a window that cannot open.
+  const hosted = hostedProp || !!platform.hosted;
   const [typed, setTyped] = useState(null);
   const address = typed ?? url;
   useEffect(() => {
@@ -30,14 +32,14 @@ export default function PlatformLogin({ platform, reload, hosted = false }) {
         <Action variant="secondary" icon={UserRoundPlus} disabled={signingIn || !address.trim()} confirm={`Use another ${name} account? TaskFixer's saved ${name} sign-in is removed and the login page opens again.`} onClick={() => run('another', { approved: true, url: address })}>Use Another Account</Action>
         {connected && <Action variant="secondary" disabled={signingIn} confirm={`Log TaskFixer out of ${name}?`} onClick={() => run('disconnect', { approved: true })}>Log out of {name}</Action>}
       </div>
-      {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: address })}>Check connection</Action>}
+      {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: checkUrl || address })}>Check connection</Action>}
       {status === 'authenticating' && (
         <>
           <Notice>
             {hosted
               ? `Sign in to ${name} on the screen below (click and type on it like a normal page), then press the button.`
               : `A normal browser window opened. Sign in to ${name} there, then close that window.`}
-            <div className="row row--spaced"><Action onClick={() => run('check', { url: address })}>I’ve signed in, check now</Action></div>
+            <div className="row row--spaced"><Action onClick={() => run('check', { url: checkUrl || address })}>I’ve signed in, check now</Action></div>
           </Notice>
           {hosted && <BrowserView space={key} home={address} />}
         </>

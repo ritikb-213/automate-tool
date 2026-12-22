@@ -82,7 +82,7 @@ function Ticket({ ticket, number, many, projects, platforms, update, remove, rel
       {current && !current.connected && (!many || ticket.link.trim()) && (
         <div className="fold">
           <p className="muted">Not logged in to {current.name}. Log in here if the ticket link needs it.</p>
-          <PlatformLogin key={current.key} platform={{ ...current, url: current.url || (siteOf(ticket.link.trim()) ? `${siteOf(ticket.link.trim()).origin}/` : '') }} reload={reloadState} />
+          <PlatformLogin key={current.key} platform={{ ...current, url: current.url || (siteOf(ticket.link.trim()) ? `${siteOf(ticket.link.trim()).origin}/` : '') }} reload={reloadState} checkUrl={ticket.link.trim() ? url : ''} />
         </div>
       )}
       <Field label="Figma Design Link (optional)" hint="Link to one frame. The website is compared with it before UI changes.">

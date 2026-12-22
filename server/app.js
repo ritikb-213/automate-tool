@@ -399,7 +399,7 @@ export function createApp(config, overrides = {}) {
       platforms: PLATFORMS.map((p) => {
         const saved = platform(p.key);
         const { signingIn, phase, error } = signIns[p.key];
-        return { ...saved, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
+        return { ...saved, hosted, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
       platformsReady: !missingPlatforms().length, missingPlatforms: missingPlatforms(),
