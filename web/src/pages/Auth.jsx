@@ -134,6 +134,22 @@ export default function Auth({ onDone, config = {} }) {
         </div>
       </div>
     );
+  } else if (mode === 'forgot' && !config.mailEnabled) {
+    // Without a mail service no reset link can be sent, so the way back in is the Google account itself.
+    body = (
+      <div>
+        <h2 className="auth__title">Forgot your password?</h2>
+        {config.googleEnabled ? (
+          <>
+            <p className="muted">Reset emails are not set up on this server. Sign in with your Google account instead. It needs no password.</p>
+            <a className="button button--google" href={googleHref}><GoogleLogo /> Continue with Google</a>
+          </>
+        ) : (
+          <p className="muted">Reset emails and Google sign-in are not set up on this server yet. Ask its owner to reset your password, or create a new account with another email.</p>
+        )}
+        <button type="button" className="link-button auth__back" onClick={() => go('login')}><Undo2 size={14} /> Back to sign in</button>
+      </div>
+    );
   } else if (mode === 'forgot') {
     body = (
       <form onSubmit={submitForgot} noValidate={false}>
