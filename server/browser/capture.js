@@ -335,7 +335,8 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
         try {
           const res = await context.request.get(url, { timeout: 30_000, maxRedirects: 2 });
           const status = res.status();
-          if (status === 401 || status === 403) {
+          // Only 401 means signed out. A 403 can be bot protection, so the page itself is checked instead.
+          if (status === 401) {
             logAuth(`session check ${safeUrl(url)} -> HTTP ${status} (signed_out)`);
             return 'signed_out';
           }

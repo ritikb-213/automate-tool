@@ -50,7 +50,7 @@ function startMockSites() {
         origin,
         setOpus: (v) => { opusSignedIn = v; },
         setAsana: (v) => { asanaSignedIn = v; },
-        close: () => new Promise((r) => server.close(r)),
+        close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }),
       });
     });
   });
@@ -74,6 +74,7 @@ test('OpusMaker session API and Asana page auth are checked independently and re
   const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
+    server.closeAllConnections();
     server.close();
     await close();
     await sites.close();

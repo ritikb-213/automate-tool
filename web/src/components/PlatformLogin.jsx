@@ -33,6 +33,7 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
         {connected && <Action variant="secondary" disabled={signingIn} confirm={`Log TaskFixer out of ${name}?`} onClick={() => run('disconnect', { approved: true })}>Log out of {name}</Action>}
       </div>
       {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: checkUrl || address })}>Check connection</Action>}
+      {hosted && signingIn && <Notice tone="warn">Sign in with your {name} email and password. Google sign-in does not work on this screen.</Notice>}
       {status === 'authenticating' && (
         <>
           <Notice>

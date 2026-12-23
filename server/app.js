@@ -568,6 +568,11 @@ export function createApp(config, overrides = {}) {
         if (ok && signedInAt) savePlatform(key, { url: signedInAt });
         if (!ok) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : `${needsLoginMessage(name, true)} ${signIns[key].detail || ''}`.trim();
         else signIns[key].error = '';
+        // Say what really happened when the person ended up on Google's refusal page.
+        if (!ok && hosted && /^https:\/\/accounts\.google\.com\//.test(liveUrl || '')) {
+          signIns[key].error = `Google does not allow sign-in on this screen. Use your ${name} email and password instead.`;
+          console.log(`[auth:${key}] sign-in stopped at Google, which refuses server browsers`);
+        }
       })
       .catch((err) => {
         console.log(`[auth:${key}] sign-in error: ${redact(err.message).split('\n')[0]}`);
