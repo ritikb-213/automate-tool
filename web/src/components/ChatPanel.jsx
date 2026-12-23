@@ -50,7 +50,7 @@ export default function ChatPanel({ projectId, taskId, screenOption }) {
             {m.filesRead?.length > 0 && <div className="chat__files">Read: {m.filesRead.join(', ')}</div>}
           </div>
         ))}
-        {busy && <p className="muted">Claude is thinking…</p>}
+        {busy && <p className="muted">AI is thinking…</p>}
         <div ref={end} />
       </div>
       {error && <div className="notice notice--danger">{error}</div>}

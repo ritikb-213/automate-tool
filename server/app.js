@@ -960,6 +960,7 @@ export function createApp(config, overrides = {}) {
     for (let round = 0; round < ROUNDS; round += 1) {
       const last = round === ROUNDS - 1;
       reply = parseJson(await provider.complete({
+        quick: true,
         system: SYSTEM,
         prompt: `${TICKET_CHAT}\n\n${wrap('ticket record', record)}\n\n${diffs}\n\n${wrap('file list', project.profile.files.slice(0, 600).join('\n'))}\n\n${Object.entries(files).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}${last || round > 0 ? '\n\nYou have read the files you asked for. Answer now with what you have. Do not ask for more files: leave needFiles empty.' : ''}\n\nConversation:\n${talk}`,
       }));
@@ -1154,6 +1155,7 @@ export function createApp(config, overrides = {}) {
       for (let round = 0; round < 4; round += 1) {
         const last = round === 3;
         reply = parseJson(await provider.complete({
+        quick: true,
           system: SYSTEM, images,
           prompt: `${CHAT}\n\n${context.join('\n\n')}\n\n${Object.entries(files).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}${round > 0 ? '\n\nYou have read the files you asked for. Answer now with what you have; leave needFiles empty.' : ''}\n\nConversation:\n${talk}`,
         }));

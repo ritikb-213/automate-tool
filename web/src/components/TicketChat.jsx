@@ -52,7 +52,7 @@ export default function TicketChat({ task, act, extra, reload: reloadTask, place
             )}
           </div>
         ))}
-        {pending && <><div className="chat__message chat__message--user">{pending}</div><p className="muted">Claude is thinking…</p></>}
+        {pending && <><div className="chat__message chat__message--user">{pending}</div><p className="muted">AI is thinking…</p></>}
         <div ref={end} />
       </div>
       {extra}

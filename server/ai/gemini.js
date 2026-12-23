@@ -8,6 +8,12 @@ const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
 // A model that does not exist for this key, or whose free quota is used up, is skipped for the next one.
 const SKIP_STATUS = new Set([400, 403, 404, 429, 500, 502, 503, 504]);
 
+/** Answers chat messages: the quickest model, so a reply comes in seconds. */
+const QUICK_MODEL = 'gemini-3.5-flash-lite';
+// A model that has just failed for quota or outage is tried last for a while, so no request waits on it again.
+const BUSY_STATUS = new Set([403, 404, 429, 500, 502, 503, 504]);
+const REST_MS = 5 * 60_000;
+
 export const parseModels = (value) => {
   const list = String(value || '').split(',').map((s) => s.trim()).filter(Boolean);
   return list.length ? list : DEFAULT_GEMINI_MODELS;
@@ -17,27 +23,42 @@ export const parseModels = (value) => {
 export function geminiProvider(config, { fetchImpl = fetch } = {}) {
   const models = parseModels(config.geminiModel);
   const key = () => config.geminiApiKey;
+  const resting = new Map();
   return {
     name: 'Google Gemini',
     models,
     configured: () => !!key(),
     status: async () => ({ installed: true, signedIn: !!key(), method: key() ? 'Gemini API key' : '', model: models[0] }),
-    async complete({ system, prompt, images = [] }) {
+    async complete({ system, prompt, images = [], quick = false }) {
       if (!key()) throw new Error('Gemini is not set up: add GEMINI_API_KEY (a free key from Google AI Studio) in the server\'s environment variables.');
       const parts = images.flatMap((img) => [
         { text: img.label },
         { inlineData: { mimeType: MIME[path.extname(img.file).toLowerCase()] || 'image/png', data: fs.readFileSync(img.file).toString('base64') } },
       ]);
       parts.push({ text: prompt });
-      const body = JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }], generationConfig: { maxOutputTokens: 32768, temperature: 0.2 } });
+      // Long thinking is most of the waiting: chat uses the least, ticket work a low level.
+      const bodyFor = (model, think) => JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }],
+        generationConfig: { maxOutputTokens: 32768, temperature: 0.2, ...(think && /^gemini-3/.test(model) ? { thinkingConfig: { thinkingLevel: quick && /lite/.test(model) ? 'minimal' : 'low' } } : {}) },
+      });
+      const wanted = quick && !config.geminiModel ? [QUICK_MODEL, ...models.filter((m) => m !== QUICK_MODEL)] : models;
+      const rested = (m) => (resting.get(m) || 0) > Date.now();
+      const order = [...wanted.filter((m) => !rested(m)), ...wanted.filter(rested)];
       let lastError;
-      for (const model of models) {
+      for (const model of order) {
+        const send = async (think) => {
+          const res = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key() }, body: bodyFor(model, think), signal: AbortSignal.timeout(5 * 60_000) });
+          return { res, data: await res.json().catch(() => ({})) };
+        };
         let res;
+        let data;
         try {
-          res = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key() }, body, signal: AbortSignal.timeout(5 * 60_000) });
+          ({ res, data } = await send(true));
+          // A model that does not take a thinking level is asked again without one.
+          if (res.status === 400 && /thinking/i.test(data.error?.message || '')) ({ res, data } = await send(false));
         } catch (err) { lastError = new Error(`Gemini could not be reached (${err.message})`); continue; }
-        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (BUSY_STATUS.has(res.status)) resting.set(model, Date.now() + REST_MS);
           lastError = new Error(`Gemini ${res.status}: ${data.error?.message || 'request failed'}`);
           if (SKIP_STATUS.has(res.status)) continue;
           throw lastError;
