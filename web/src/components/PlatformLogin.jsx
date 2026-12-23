@@ -24,6 +24,7 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
     const timer = setInterval(reload, 1000);
     return () => clearInterval(timer);
   }, [signingIn, reload]);
+  const google = hosted && !connected && !signingIn && !viaToken;
   const run = async (action, body = {}) => {
     await api(`/platforms/${key}/${action}`, body);
     setTyped(null);
@@ -36,23 +37,23 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
       </Field>
       <p><span className={`badge badge--${status}`} role="status">{CONNECTION[status]}</span></p>
       <div className="row">
-        {!connected && <Action icon={ExternalLink} disabled={signingIn || !address.trim()} onClick={() => run('signin', { url: address })}>Log in to {name}</Action>}
+        {google && <Action disabled={!address.trim()} onClick={async () => {
+          const res = await api(`/platforms/${key}/pair`, { url: address });
+          setCode(res.code);
+          await navigator.clipboard?.writeText(res.code).catch(() => {});
+        }}>Sign in with Google</Action>}
+        {!connected && <Action variant={google ? 'secondary' : 'primary'} icon={ExternalLink} disabled={signingIn || !address.trim()} onClick={() => run('signin', { url: address })}>Log in to {name}</Action>}
         <Action variant="secondary" icon={UserRoundPlus} disabled={signingIn || !address.trim()} confirm={`Use another ${name} account? TaskFixer's saved ${name} sign-in is removed and the login page opens again.`} onClick={() => run('another', { approved: true, url: address })}>Use Another Account</Action>
         {connected && <Action variant="secondary" disabled={signingIn} confirm={`Log TaskFixer out of ${name}?`} onClick={() => run('disconnect', { approved: true })}>Log out of {name}</Action>}
       </div>
       {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: checkUrl || address })}>Check connection</Action>}
-      {hosted && !connected && !signingIn && !viaToken && (
-        <>
-          <Action variant="secondary" disabled={!address.trim()} onClick={async () => { const res = await api(`/platforms/${key}/pair`, { url: address }); setCode(res.code); }}>Sign in with Google from my computer</Action>
-          {code && (
-            <Notice>
-              1. On your computer, open the TaskFixer folder and double-click <strong>connect.bat</strong>.<br />
-              2. Press Enter for the address, then paste this code (works once, for 10 minutes):<br />
-              <code style={{ userSelect: 'all', wordBreak: 'break-all' }}>{code}</code><br />
-              3. Sign in to {name} in the window that opens, wait for your tasks, then close it.
-            </Notice>
-          )}
-        </>
+      {google && code && (
+        <Notice>
+          <div>
+            <strong>Code copied.</strong> Now double-click <strong>connect.bat</strong> in your TaskFixer folder, press Enter, and sign in to {name}. Close that window when your tasks show.
+            <br />If it asks for the code (valid 10 minutes): <code style={{ userSelect: 'all' }}>{code}</code>
+          </div>
+        </Notice>
       )}
       {status === 'authenticating' && (
         <>
@@ -67,7 +68,7 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
       )}
       {(status === 'connecting' || status === 'reconnecting') && <Notice>{status === 'reconnecting' ? 'Opening the login page again…' : `Checking the ${name} connection…`}</Notice>}
       {status === 'expired' && !error && <Notice tone="warn">Your {name} sign-in has expired. Log in again.</Notice>}
-      {error && !signingIn && <Notice tone="danger">{error}</Notice>}
+      {error && !signingIn && !code && <Notice tone="danger">{error}</Notice>}
     </>
   );
 }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPairing } from '../server/auth/pairing.js';
 import { siteState } from '../server/browser/siteState.js';
+import { copiedCode } from '../tools/connect.mjs';
 
 test('a connect code works once and only for the person who made it', () => {
   const pairing = createPairing();
@@ -21,4 +22,11 @@ test('only the platform site is kept from what a browser saved', () => {
   }, 'https://opusmarker.com/');
   assert.deepEqual(kept.cookies.map((c) => c.name), ['a', 'b']);
   assert.equal(kept.origins.length, 1);
+});
+
+test('the code is taken from the clipboard only when it looks like one', () => {
+  const code = createPairing().create('u1', 'opusmaker');
+  assert.equal(copiedCode(() => `${code}\r\n`), code);
+  assert.equal(copiedCode(() => 'some other copied text'), '');
+  assert.equal(copiedCode(() => { throw new Error('no clipboard'); }), '');
 });

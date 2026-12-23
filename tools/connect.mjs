@@ -5,9 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { findBrowser, KEEP_SESSION, openNormalWindow } from '../server/browser/normalWindow.js';
 import { siteState } from '../server/browser/siteState.js';
+
+/** TaskFixer copies the code when you press its button, so there is nothing to type. */
+export function copiedCode(read = () => execFileSync(...(process.platform === 'win32' ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard']] : ['pbpaste', []]), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })) {
+  try {
+    const text = String(read()).trim();
+    return /^[A-Za-z0-9_-]{24}$/.test(text) ? text : '';
+  } catch { return ''; }
+}
 
 export async function connect({ server, code, ask, say = console.log, browser = findBrowser(), openWindow = openNormalWindow }) {
   const base = new URL(server);
@@ -21,7 +30,7 @@ export async function connect({ server, code, ask, say = console.log, browser = 
   if (!browser) throw new Error('Install Google Chrome or Microsoft Edge, then try again.');
   const info = await post('/api/connect/info', { code });
   say(`\nThis adds your ${info.name} sign-in to the TaskFixer account ${info.account} on ${base.host}.`);
-  if (!/^y/i.test(await ask('Is that your account? (y/n) '))) throw new Error('Stopped. Nothing was sent.');
+  if (/^n/i.test(await ask('Press Enter if that is your account (or type n to stop): '))) throw new Error('Stopped. Nothing was sent.');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskfixer-connect-'));
   try {
@@ -57,8 +66,8 @@ export async function connect({ server, code, ask, say = console.log, browser = 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const server = (await rl.question('TaskFixer address (press Enter for https://automate-tool.onrender.com): ')).trim() || 'https://automate-tool.onrender.com';
-    const code = (await rl.question('Paste the connect code from TaskFixer: ')).trim();
+    const server = process.env.TASKFIXER_URL || 'https://automate-tool.onrender.com';
+    const code = copiedCode() || (await rl.question('In TaskFixer press "Sign in with Google", then paste the code here: ')).trim();
     const result = await connect({ server, code, ask: (q) => rl.question(q) });
     console.log(result.connected ? '\nDone. TaskFixer is connected.' : `\nNot connected: ${result.message}`);
   } catch (err) {
