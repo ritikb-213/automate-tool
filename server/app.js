@@ -26,6 +26,34 @@ import { redact, isSecretPath } from './safety/protected.js';
 import { listScripts } from './safety/commands.js';
 import { analyzeProject } from './project/analyzer.js';
 
+/** A page that offers "Log in" and has no way to log out: a public home page, the same whether or not you are signed in. */
+export function isPublicPage(page) {
+  if (page.needsSignIn || !/^https?:/.test(page.url || '')) return false;
+  const links = page.links || [];
+  const here = new URL(page.url).host;
+  const offersLogin = links.some((l) => { try { const u = new URL(l.href); return u.host === here && /^\/(log-?in|sign-?in)\/?$/i.test(u.pathname); } catch { return false; } });
+  return offersLogin && !/\b(log ?out|sign ?out)\b/i.test(`${page.text || ''} ${links.map((l) => l.text).join(' ')}`);
+}
+
+/**
+ * When only a site's home address was given, the page the person was on after signing in is the better one to
+ * check and read. Returns that address, or '' to keep what they typed.
+ */
+export function signedInAddress(typed, current) {
+  try {
+    const from = new URL(typed);
+    const to = new URL(current);
+    if (from.pathname !== '/' || from.search || from.hash) return '';
+    const home = from.hostname.replace(/^www\./, '');
+    if (to.protocol !== from.protocol || (to.hostname !== home && !to.hostname.endsWith(`.${home}`))) return '';
+    if (to.pathname === '/' && !to.hash) return '';
+    if (/\/(log-?in|sign-?in|sign-?up|register|sso|auth|oauth|callback|forgot-password|legal|contact)(\/|\.|$)/i.test(to.pathname)) return '';
+    if ([...to.searchParams.keys()].some((k) => /token|code|key|session|secret/i.test(k)) || /token=/i.test(to.hash)) return '';
+    return to.href;
+  } catch { return ''; }
+}
+const publicPageMessage = (name) => `This is ${name}'s public home page, so it cannot show whether you are signed in. Press "Log in to ${name}", sign in, open your task list on that screen, then press "I've signed in".`;
+
 /** Opens the operating system's own folder window and returns the chosen folder ('' if cancelled). */
 function pickFolder() {
   const commands = {
@@ -216,6 +244,7 @@ export function createApp(config, overrides = {}) {
       return apiItems;
     }
     const page = await trackers[key].readUrl(url);
+    if (isPublicPage(page)) throw new Error(publicPageMessage(name));
     noteSignIn(key, page.needsSignIn);
     if (page.needsSignIn) throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
     const items = mark((await extractTasks(page, provider)).map((t) => ({ ...t, platform: key })));
@@ -473,6 +502,12 @@ export function createApp(config, overrides = {}) {
   /** A light look at the platform's page: does it open without asking you to sign in? */
   async function checkSignIn(key, url) {
     const page = await trackers[key].readUrl(url, { quick: true });
+    signIns[key].publicPage = isPublicPage(page);
+    if (signIns[key].publicPage) {
+      savePlatform(key, { connected: false });
+      signIns[key].detail = publicPageMessage(platform(key).name);
+      return false;
+    }
     noteSignIn(key, page.needsSignIn);
     signIns[key].detail = page.needsSignIn ? `The server's browser opened ${redact(page.url || url).split('?')[0]} and found ${page.signInWhy || 'a sign-in page'}.` : '';
     return !page.needsSignIn;
@@ -488,7 +523,11 @@ export function createApp(config, overrides = {}) {
     trackers[key].openSignIn(url, window.signal, () => { signIns[key].phase = 'authenticating'; })
       .then(async () => {
         signIns[key].phase = 'connecting';
-        if (!(await checkSignIn(key, url))) signIns[key].error = needsLoginMessage(name, true);
+        const signedInAt = signedInAddress(url, (await trackers[key].live?.info?.())?.url);
+        const target = signedInAt || url;
+        const ok = await checkSignIn(key, target);
+        if (ok && signedInAt) savePlatform(key, { url: signedInAt });
+        if (!ok) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : needsLoginMessage(name, true);
       })
       .catch((err) => { signIns[key].error = redact(err.message).split('\n')[0]; })
       .finally(() => { clearTimeout(timeout); Object.assign(signIns[key], { signingIn: false, phase: '', window: null }); });
@@ -521,7 +560,7 @@ export function createApp(config, overrides = {}) {
     if (signIns[key].signingIn) { signIns[key].window?.abort(); return; }
     Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '' });
     try {
-      if (!(await checkSignIn(key, url))) signIns[key].error = `${needsLoginMessage(platform(key).name, false)} ${signIns[key].detail || ''}`.trim();
+      if (!(await checkSignIn(key, url))) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : `${needsLoginMessage(platform(key).name, false)} ${signIns[key].detail || ''}`.trim();
     } catch (err) {
       signIns[key].error = redact(err.message).split('\n')[0];
     } finally {
