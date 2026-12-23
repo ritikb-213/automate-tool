@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 const TTL = 10 * 60_000;
 
-/** One-time codes that let the connect program on a person's computer add one platform sign-in to their account. */
+/** One-time codes that let the browser extension add one platform sign-in to their account. */
 export function createPairing() {
   const codes = new Map();
   const clean = () => { for (const [code, v] of codes) if (v.expires < Date.now()) codes.delete(code); };

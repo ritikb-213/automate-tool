@@ -7,6 +7,7 @@ import spawn from 'cross-spawn';
 import { APP_ROOT } from './config.js';
 import { createStore, newId } from './store.js';
 import { createSettings } from './settings.js';
+import { extensionFiles, zip } from './extension/package.js';
 import { createPairing } from './auth/pairing.js';
 import { siteState } from './browser/siteState.js';
 import { createUserAuth, passwordProblems } from './auth/users.js';
@@ -74,6 +75,8 @@ function pickFolder() {
 }
 
 export function createApp(config, overrides = {}) {
+  // Tests point the connectable sites at a stand-in.
+  const connectable = PLATFORMS.map((p) => (overrides.connectSites?.[p.key] ? { ...p, connect: overrides.connectSites[p.key] } : p));
   fs.mkdirSync(config.dataDir, { recursive: true });
   const allowRemote = process.env.HOST === '0.0.0.0';
   const hosted = allowRemote;
@@ -171,7 +174,9 @@ export function createApp(config, overrides = {}) {
         readTaskPage: async (url, out, key) => {
           const used = key || uPlatformFor(url);
           const page = await (uTrackers[used] || uBrowser).readTaskPage(url, out);
-          if (used && page.needsSignIn) uNoteSignIn(used, true);
+          const site = connectable.find((p) => p.key === used)?.connect;
+          const valid = page.needsSignIn && allowRemote && site?.session && (await uTrackers[used].sessionState(`${site.origin}${site.session}`)) === 'signed_in';
+          if (used && page.needsSignIn && !valid) uNoteSignIn(used, true);
           return page;
         },
       },
@@ -247,7 +252,9 @@ export function createApp(config, overrides = {}) {
     }
     const page = await trackers[key].readUrl(url);
     if (isPublicPage(page)) throw new Error(publicPageMessage(name));
-    noteSignIn(key, page.needsSignIn);
+    const session = await siteSession(key);
+    noteSignIn(key, page.needsSignIn && session !== 'signed_in');
+    if (page.needsSignIn && session === 'signed_in') throw new Error(`You are signed in to ${name}, but this address asks to log in. Check the ${name} address.`);
     if (page.needsSignIn) throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
     const items = mark((await extractTasks(page, provider)).map((t) => ({ ...t, platform: key })));
     found = [...found.filter((t) => t.platform !== key), ...items];
@@ -277,7 +284,7 @@ export function createApp(config, overrides = {}) {
     const origin = req.headers.origin;
     const badHost = !allowRemote && !['localhost', '127.0.0.1'].includes(host);
     const badOrigin = origin && (allowRemote
-      ? origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}` && !config.allowedOrigins.includes(origin)
+      ? !(req.path.startsWith('/api/connect/') && origin.startsWith('chrome-extension://')) && origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}` && !config.allowedOrigins.includes(origin)
       : !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin));
     if (badHost || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
       return res.status(403).json({ error: 'Request refused' });
@@ -414,13 +421,19 @@ export function createApp(config, overrides = {}) {
   app.post('/api/connect/info', authRoute((req) => {
     userAuth.limiter.hit(`connect:${req.ip}`, 30, 15 * 60_000);
     const { userId, key } = pairedWith(pairing.peek(req.body?.code));
-    return reqStorage.run(getUserContext(userId), () => ({ name: platform(key).name, url: platform(key).url, account: userAuth.profile(userId).email || userAuth.profile(userId).username }));
+    return reqStorage.run(getUserContext(userId), () => ({ key, name: platform(key).name, url: platform(key).url, account: userAuth.profile(userId).email || userAuth.profile(userId).username }));
   }));
   app.post('/api/connect/upload', authRoute((req) => {
     userAuth.limiter.hit(`connect:${req.ip}`, 30, 15 * 60_000);
     const { userId, key } = pairedWith(pairing.take(req.body?.code));
     return reqStorage.run(getUserContext(userId), () => addSignIn(key, req.body || {}));
   }));
+
+  // The browser extension, made for whatever address it is downloaded from. It holds no secrets.
+  app.get('/taskfixer-connect.zip', (req, res) => {
+    const origin = config.publicUrl || `${req.protocol}://${req.get('host')}`;
+    res.type('application/zip').attachment('taskfixer-connect.zip').send(zip(extensionFiles(origin, connectable)));
+  });
 
   app.use(['/api', '/files', '/reads'], (req, res, next) => {
     if (!allowRemote) return reqStorage.run(getUserContext('local'), next);
@@ -470,7 +483,7 @@ export function createApp(config, overrides = {}) {
       platforms: PLATFORMS.map((p) => {
         const saved = platform(p.key);
         const { signingIn, phase, error } = signIns[p.key];
-        return { ...saved, hosted, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
+        return { ...saved, hosted, extension: hosted && !!p.connect, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
       platformsReady: !missingPlatforms().length, missingPlatforms: missingPlatforms(),
@@ -530,7 +543,21 @@ export function createApp(config, overrides = {}) {
     ? `${name} did not open as signed in for this server's browser. Being signed in on your own computer does not carry over, because this server runs its own private browser. Press "Log in to ${name}", sign in on the screen shown here once, then press "I've signed in". It is remembered for next time.`
     : `${name} ${afterWindow ? 'still ' : ''}asks you to sign in. Open the login page again and finish signing in.`;
   /** A light look at the platform's page: does it open without asking you to sign in? */
+  /** The site's own answer about the sign-in, where it offers one. Page wording is only a fallback. */
+  async function siteSession(key) {
+    const site = connectable.find((p) => p.key === key)?.connect;
+    const saved = platform(key).url;
+    if (!hosted || !site?.session || !saved || new URL(saved).hostname.replace(/^www\./, '') !== new URL(site.origin).hostname) return 'unknown';
+    return trackers[key].sessionState(`${site.origin}${site.session}`);
+  }
   async function checkSignIn(key, url) {
+    const session = await siteSession(key);
+    if (session !== 'unknown') {
+      signIns[key].publicPage = false;
+      noteSignIn(key, session === 'signed_out');
+      signIns[key].detail = session === 'signed_out' ? `${platform(key).name} says this sign-in is no longer valid.` : '';
+      return session === 'signed_in';
+    }
     const page = await trackers[key].readUrl(url, { quick: true });
     signIns[key].publicPage = isPublicPage(page);
     if (signIns[key].publicPage) {
@@ -651,6 +678,31 @@ export function createApp(config, overrides = {}) {
     await trackers[key].forget();
     savePlatform(key, { connected: false, expired: false });
     signIns[key].error = '';
+  }));
+
+  const reads = path.join(config.dataDir, 'reads');
+  // Onboarding, step 2: the ticket link is kept only after this person's own sign-in has really opened it.
+  app.post('/api/onboarding/ticket', handle(async (req) => {
+    const key = 'opusmaker';
+    const { name, url: home, connected } = platform(key);
+    if (!connected) throw new Error(`Connect ${name} first.`);
+    const url = typedUrl(req.body.url);
+    const wanted = new URL(url);
+    if (wanted.host.replace(/^www\./, '') !== new URL(home).host.replace(/^www\./, '')) throw new Error(`That is not a ${name} link. It should start with ${new URL(home).origin}.`);
+    if (wanted.pathname === '/' && !wanted.hash) throw new Error('That is the home page. Open your project ticket and copy its full address.');
+    idle(key);
+    const dir = path.join(reads, newId());
+    try {
+      const page = await trackers[key].readTaskPage(url, dir);
+      if (page.needsSignIn) throw new Error(`${name} asked to log in when opening this link. Connect ${name} again.`);
+      if (new URL(page.url || url).pathname.replace(/\/$/, '') !== wanted.pathname.replace(/\/$/, '')) throw new Error(`${name} opened a different page for this link. Check that your account can see this ticket.`);
+      if (/\b(404|page not found|ticket not found|access denied|not authori[sz]ed|forbidden)\b/i.test(`${page.title} ${page.text.slice(0, 500)}`)) throw new Error(`${name} says this ticket cannot be found or opened with your account.`);
+      const ticketLink = { url, title: String(page.title || url).slice(0, 200), verifiedAt: new Date().toISOString() };
+      settings.update({ ticketLink });
+      return { ticketLink };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }));
 
   // Projects
@@ -998,7 +1050,6 @@ export function createApp(config, overrides = {}) {
   }));
 
   // A ticket link: the page is opened and read, nothing on it is clicked or typed.
-  const reads = path.join(config.dataDir, 'reads');
   const clearOldReads = () => {
     if (!fs.existsSync(reads)) return;
     for (const name of fs.readdirSync(reads)) {

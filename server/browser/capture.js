@@ -312,6 +312,20 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
 
     saveCookies,
 
+    /** Asks the site itself whether this browser is signed in: 'signed_in', 'signed_out', or 'unknown'. */
+    sessionState(url) {
+      return withPages(async (context) => {
+        try {
+          const res = await context.request.get(url, { timeout: 30_000, maxRedirects: 0 });
+          if (res.status() === 401) return 'signed_out';
+          if (res.status() !== 200 || !/json/.test(res.headers()['content-type'] || '')) return 'unknown';
+          const body = await res.json();
+          if (body === null) return 'signed_out';
+          return body.user || body.session ? 'signed_in' : 'unknown';
+        } catch { return 'unknown'; }
+      });
+    },
+
     /** Replaces this browser's sign-in with one made on the person's own computer (server only). */
     importState(state) {
       return exclusive(async () => {

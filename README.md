@@ -2,6 +2,22 @@
 
 TaskFixer has a browser app that runs at [website-xi-ochre-73.vercel.app](https://website-xi-ochre-73.vercel.app/) without installing or starting anything on your computer. It also has an optional Windows desktop app with additional local integrations.
 
+## Online TaskFixer: set up your connections
+
+For each person who uses the online (Render) version. Nothing from the project folder is needed. Use Chrome or Edge on a computer.
+
+1. Open TaskFixer, create your account and go to **Sign-ins**.
+2. Press **Connect OpusMaker**. The first time, TaskFixer asks you to add its browser extension: download it, unzip it, open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked**, pick the folder, and reload TaskFixer.
+3. Press **Connect OpusMaker** again. If you are not signed in to OpusMarker, its login tab opens (Google sign-in works).
+4. Paste your project ticket link and press **Check and save**.
+5. Press **Connect Asana**.
+
+**What the extension does:** when your TaskFixer page asks, it reads your sign-in cookies for opusmarker.com or asana.com and sends them to your own TaskFixer account with a one-time code. It reads no other site and no password. TaskFixer stores them with your account (encrypted when `DATABASE_URL` is set) and can then act as you on that site until you press **Log out**, or the site ends the session. Logging out of the site in your own browser can end TaskFixer's connection too.
+
+**Run a server:** deploy with the `Dockerfile` (see `render.yaml`); the variables are listed in `.env.example`. Set `DATABASE_URL` and `DATA_ENCRYPTION_KEY` so accounts and connections survive restarts, and `PUBLIC_URL` to the address people open (the extension is built for that address).
+
+**Tests:** `npm test` (server), `npm run build && npm run qa` (browser; needs `npx playwright install chromium` once).
+
 ## Use TaskFixer in a browser
 
 1. Open the hosted website URL above.

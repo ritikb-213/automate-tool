@@ -265,8 +265,8 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
   assert.equal(fs.readFileSync(path.join(project, 'style.css'), 'utf8'), CSS);
 
   await button('Disconnect').click();
-  await button('Connect Claude').waitFor();
-  assert.match((await call('/chat', { messages: [] })).data.error, /Connect Claude/);
+  await page.getByRole('button', { name: /^Connect Claude/ }).first().waitFor();
+  assert.match((await call('/chat', { messages: [] })).data.error, /connect Claude/i);
 
   assert.deepEqual(outside, [], 'the app page contacts nothing else');
   assert.deepEqual(errors.filter((e) => !/status of 400|Content Security Policy/.test(e)), []);

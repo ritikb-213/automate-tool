@@ -10,7 +10,8 @@
   "scripts": {
     "build": "vite build web",
     "start": "node server/index.js",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "qa": "node test/qa/onboarding.mjs"
   },
   "dependencies": {
     "@babel/parser": "^7.29.18",

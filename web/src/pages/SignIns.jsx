@@ -5,7 +5,7 @@ import { Action, Card, CONNECTION, Field, Notice } from '../components/ui.jsx';
 import PlatformLogin from '../components/PlatformLogin.jsx';
 
 const Step = ({ done, number, title, status, children }) => (
-  <Card title={`${number}. ${title}`} actions={<span className={`badge${done ? ' badge--done' : ''}`}>{done ? <CheckCircle2 size={14} /> : <Circle size={14} />} {status ? CONNECTION[status] : done ? 'Connected' : 'Not connected'}</span>}>{children}</Card>
+  <Card title={typeof number === 'number' ? `${number}. ${title}` : `${title} (optional)`} actions={<span className={`badge${done ? ' badge--done' : ''}`}>{done ? <CheckCircle2 size={14} /> : <Circle size={14} />} {status ? CONNECTION[status] : done ? 'Connected' : 'Not connected'}</span>}>{children}</Card>
 );
 
 /** Claude on the website: each person signs in with their own Claude account (or uses the server's key, if it has one). */
@@ -69,6 +69,19 @@ function HostedClaude({ claude, reload }) {
   );
 }
 
+function TicketLink({ saved, name, reload }) {
+  const [url, setUrl] = useState('');
+  return (
+    <Card title="2. Project ticket link" actions={saved && <span className="badge badge--done"><CheckCircle2 size={14} /> Checked</span>}>
+      {saved && <p>Saved: <a href={saved.url} target="_blank" rel="noreferrer">{saved.title}</a></p>}
+      <Field label={saved ? 'Change the link' : `Paste your ${name} project ticket link`}>
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
+      </Field>
+      <Action disabled={!url.trim()} onClick={async () => { await api('/onboarding/ticket', { url }); setUrl(''); await reload(); }}>Check and save</Action>
+    </Card>
+  );
+}
+
 /** Claude and platform sign-ins, each on its own. None of them is ever filled in from another one. */
 export default function SignIns({ state, reload }) {
   const [email, setEmail] = useState('');
@@ -80,6 +93,16 @@ export default function SignIns({ state, reload }) {
     const result = await api('/claude/connect', { email });
     setWaiting(!!result.waiting);
     await reload();
+  };
+  const opus = platforms.find((p) => p.key === 'opusmaker');
+  const asana = platforms.find((p) => p.key === 'asana');
+  const platformStep = (key, number) => {
+    const p = platforms.find((x) => x.key === key);
+    return p && (
+      <Step done={p.connected} number={number} title={p.name} status={p.status}>
+        <PlatformLogin platform={p} reload={reload} hosted={!!state.hosted} />
+      </Step>
+    );
   };
   const switchClaude = async () => {
     await api('/claude/logout', { approved: true });
@@ -94,7 +117,12 @@ export default function SignIns({ state, reload }) {
       )}
       <p className="muted">Separate sign-ins. Each is saved with your account, works for every project, and is asked again only if it expires or you log out.</p>
 
-      <Step done={claude.connected} number={1} title="Claude (optional)">
+      {platformStep('opusmaker', 1)}
+      {opus?.connected ? <TicketLink saved={state.settings.ticketLink} name={opus.name} reload={reload} /> : <Card title="2. Project ticket link"><p className="muted">Connect {opus?.name} first.</p></Card>}
+      {platformStep('asana', 3)}
+      {opus?.connected && state.settings.ticketLink && asana?.connected && <Notice><div><strong>Ready.</strong> Both accounts are connected and your ticket link opens. <a href="#/tasks">Go to Tickets</a></div></Notice>}
+      {platformStep('ddticket', 4)}
+      <Step done={claude.connected} number="Optional" title="Claude">
         <p className="muted">TaskFixer works without Claude: Google Gemini is the default AI engine{state.ai?.ready ? ` (${state.ai.active} is ready)` : ''}. Connect Claude only if you want it as an extra engine.</p>
         {state.hosted ? <HostedClaude claude={claude} reload={reload} /> : <>
         {!claude.installed && <Notice tone="warn">Claude Code is not installed. <a href="#/settings">See Settings</a> for the one-line install command.</Notice>}
@@ -119,11 +147,6 @@ export default function SignIns({ state, reload }) {
         </>}
       </Step>
 
-      {platforms.map((p, i) => (
-        <Step key={p.key} done={p.connected} number={i + 2} title={p.name} status={p.status}>
-          <PlatformLogin platform={p} reload={reload} hosted={!!state.hosted} />
-        </Step>
-      ))}
     </>
   );
 }
