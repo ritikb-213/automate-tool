@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import spawn from 'cross-spawn';
 import { spawn as nodeSpawn } from 'node:child_process';
 
@@ -110,7 +112,10 @@ function createInteractiveLogin(command, env) {
 export function createClaudeAuth(command, { configDir, launch = openSignInWindow, pollMs = 3000, timeoutMs = 5 * 60_000, interactive = false } = {}) {
   let waiting = null;
   const env = claudeEnv(configDir);
-  const status = () => readStatus(command, env);
+  // On a server, someone who never connected Claude has no saved sign-in. Saying so directly avoids starting the Claude
+  // program for every person on every screen refresh, which stalls a small server.
+  const never = () => interactive && !!configDir && !fs.existsSync(path.join(configDir, '.credentials.json'));
+  const status = async () => (never() ? { installed: true, signedIn: false, method: null } : readStatus(command, env));
   const missing = () => new Error('Claude Code was not found. Install it, then try again.');
 
   const remote = interactive ? createInteractiveLogin(command, env) : null;

@@ -28,6 +28,9 @@ export function typedUrl(value) {
   return assertWebUrl(`${local ? 'http' : 'https'}://${text}`);
 }
 
+/** Browsers that are open with nothing to do, on a server. */
+const parked = new Set();
+
 /**
  * One private browser profile, shared by the screen shown inside the app and by the automatic
  * screenshots, so a site you sign in to inside the app stays signed in for inspection.
@@ -35,6 +38,9 @@ export function typedUrl(value) {
 export function createBrowser(dataDir, { profileName = 'browser-profile', headless = true, executablePath = process.env.TASKFIXER_CHROMIUM, signIn, remoteSignIn = false } = {}) {
   const profile = path.join(dataDir, profileName);
   let opening = null;
+  // On a server each open browser holds a few hundred MB, so one that is not in use is closed. Its sign-in stays on disk.
+  const frees = remoteSignIn || process.env.HOST === '0.0.0.0';
+  let idleTimer = null;
   // A profile you sign in to in a normal window is read back with the same browser program, which
   // needs these settings to open the sign-in saved there.
   const launch = () => chromium.launchPersistentContext(profile, {
@@ -86,6 +92,8 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
   const cookieTimer = remoteSignIn ? setInterval(saveCookies, 30_000) : null;
   cookieTimer?.unref();
   const getContext = () => {
+    // Opening one browser closes the others that are only waiting.
+    if (!opening) for (const other of [...parked]) if (other !== release) { parked.delete(other); other(); }
     opening ??= launch().then(async (context) => {
       await restoreCookies(context);
       context.on('close', () => { opening = null; live.reset(); });
@@ -97,18 +105,35 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
   // themselves, so they wait for those reads, and new reads wait for them.
   let gate = Promise.resolve();
   const reading = new Set();
+  const release = () => exclusive(async () => {
+    if (!opening) return;
+    await saveCookies();
+    const context = await opening.catch(() => null);
+    opening = null;
+    await context?.close().catch(() => {});
+  }, { closing: true });
+  let queued = 0;
+  const busy = () => { clearTimeout(idleTimer); parked.delete(release); };
+  const rest = () => {
+    if (!frees || !opening || reading.size || queued) return;
+    parked.add(release);
+    idleTimer = setTimeout(() => { parked.delete(release); release(); }, Number(process.env.BROWSER_IDLE_MS) || 20_000);
+    idleTimer.unref?.();
+  };
   const shared = async (fn) => {
+    busy();
     let turn;
     do { turn = gate; await turn; } while (turn !== gate);
     const job = fn();
     const tracked = job.catch(() => {});
     reading.add(tracked);
-    tracked.then(() => reading.delete(tracked));
+    tracked.then(() => { reading.delete(tracked); rest(); });
     return job;
   };
-  const exclusive = (fn) => {
+  const exclusive = (fn, { closing = false } = {}) => {
+    if (!closing) { busy(); queued += 1; }
     const job = gate.then(async () => { await Promise.all(reading); return fn(); });
-    gate = job.catch(() => {});
+    gate = job.catch(() => {}).then(() => { if (!closing) { queued -= 1; rest(); } });
     return job;
   };
   const withPages = (fn) => shared(async () => {
@@ -383,7 +408,10 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       });
     },
 
+    /** Whether a browser is open right now. */
+    isOpen: () => !!opening,
     async close() {
+      busy();
       clearInterval(cookieTimer);
       await saveCookies();
       if (opening) await (await opening).close().catch(() => {});
