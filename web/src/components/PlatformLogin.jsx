@@ -3,6 +3,7 @@ import { ExternalLink, UserRoundPlus } from 'lucide-react';
 import { api } from '../api.js';
 import { Action, CONNECTION, Field, Notice } from './ui.jsx';
 import BrowserView from './BrowserView.jsx';
+import TicketButton from './TicketButton.jsx';
 
 /** Login, Use Another Account and Log out for one platform. Its own login page opens in a separate window. */
 export default function PlatformLogin({ platform, reload, hosted: hostedProp = false, checkUrl = '' }) {
@@ -23,6 +24,7 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
   };
   return (
     <>
+      {hosted && key === 'opusmaker' && !connected && !signingIn && <TicketButton />}
       <Field label={`${name} address`}>
         <input value={address} onChange={(e) => setTyped(e.target.value)} placeholder={`Paste the address of ${name}`} />
       </Field>
