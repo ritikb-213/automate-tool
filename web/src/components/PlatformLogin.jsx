@@ -6,11 +6,19 @@ import BrowserView from './BrowserView.jsx';
 
 /** Login, Use Another Account and Log out for one platform. Its own login page opens in a separate window. */
 export default function PlatformLogin({ platform, reload, hosted: hostedProp = false, checkUrl = '' }) {
-  const { key, name, url, connected, signingIn, error, status } = platform;
+  const { key, name, url, connected, signingIn, error, status, viaToken } = platform;
   // The server says whether it is hosted, so every screen shows the live browser instead of a window that cannot open.
   const hosted = hostedProp || !!platform.hosted;
   const [typed, setTyped] = useState(null);
   const address = typed ?? url;
+  // A one-time code for connect.bat, which signs in on your own computer.
+  const [code, setCode] = useState('');
+  useEffect(() => {
+    if (connected) setCode('');
+    if (!code) return undefined;
+    const timer = setInterval(reload, 4000);
+    return () => clearInterval(timer);
+  }, [code, connected, reload]);
   useEffect(() => {
     if (!signingIn) return undefined;
     const timer = setInterval(reload, 1000);
@@ -33,6 +41,19 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
         {connected && <Action variant="secondary" disabled={signingIn} confirm={`Log TaskFixer out of ${name}?`} onClick={() => run('disconnect', { approved: true })}>Log out of {name}</Action>}
       </div>
       {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: checkUrl || address })}>Check connection</Action>}
+      {hosted && !connected && !signingIn && !viaToken && (
+        <>
+          <Action variant="secondary" disabled={!address.trim()} onClick={async () => { const res = await api(`/platforms/${key}/pair`, { url: address }); setCode(res.code); }}>Sign in with Google from my computer</Action>
+          {code && (
+            <Notice>
+              1. On your computer, open the TaskFixer folder and double-click <strong>connect.bat</strong>.<br />
+              2. Press Enter for the address, then paste this code (works once, for 10 minutes):<br />
+              <code style={{ userSelect: 'all', wordBreak: 'break-all' }}>{code}</code><br />
+              3. Sign in to {name} in the window that opens, wait for your tasks, then close it.
+            </Notice>
+          )}
+        </>
+      )}
       {status === 'authenticating' && (
         <>
           <Notice>
