@@ -75,7 +75,7 @@ test('start fixes: open VS Code, change, stop, check after the push, repair, rep
 
   await api('/claude/connect', {});
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(ui.url);
+  await page.goto(`${ui.url}/#/dashboard`);
   await page.getByRole('button', { name: 'Add Folder' }).click();
   await page.getByLabel('Website address', { exact: false }).fill(site.url);
   await page.getByText('I allow task text').click();

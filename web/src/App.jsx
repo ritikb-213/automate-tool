@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
+import { CalendarCheck, ClipboardList, FileCheck2, FolderOpen, Globe, LayoutDashboard, LogOut, MessageSquare, KeyRound, Moon, Settings as Cog, Sun, UserRound } from 'lucide-react';
 import Logo from './components/Logo.jsx';
 import { api, useApi } from './api.js';
 import Auth from './pages/Auth.jsx';
 import Account from './pages/Account.jsx';
 import SignIns from './pages/SignIns.jsx';
 import ClaudeButton from './components/ClaudeButton.jsx';
+import Today from './pages/Today.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Projects from './pages/Projects.jsx';
 import Tasks from './pages/Tasks.jsx';
@@ -16,10 +17,10 @@ import Reports from './pages/Reports.jsx';
 import Settings from './pages/Settings.jsx';
 
 const NAV = [
-  ['', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderOpen], ['tasks', 'Tickets', ClipboardList],
+  ['', 'Today', CalendarCheck], ['dashboard', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderOpen], ['tasks', 'Tickets', ClipboardList],
   ['chat', 'AI Chat', MessageSquare], ['inspect', 'Website Inspection', Globe], ['reports', 'Reports', FileCheck2], ['signins', 'Sign-ins', KeyRound], ['settings', 'Settings', Cog],
 ];
-const NAV_GROUPS = [['Workspace', ['', 'projects', 'tasks', 'chat']], ['Review', ['inspect', 'reports']], ['Setup', ['signins', 'settings', 'account']]];
+const NAV_GROUPS = [['Workspace', ['', 'dashboard', 'projects', 'tasks', 'chat']], ['Review', ['inspect', 'reports']], ['Setup', ['signins', 'settings', 'account']]];
 const ACCOUNT_NAV = ['account', 'Account', UserRound];
 
 function useRoute() {
@@ -49,7 +50,7 @@ export default function App() {
 
 function MainApp({ auth, onLogout, refreshProfile }) {
   const [page, id] = useRoute();
-  const pageLabel = [...NAV, ACCOUNT_NAV].find(([path]) => path === page)?.[1] || 'Dashboard';
+  const pageLabel = [...NAV, ACCOUNT_NAV].find(([path]) => path === page)?.[1] || 'Today';
   const [theme, setTheme] = useState(() => window.localStorage.getItem('taskfixer-theme') === 'dark' ? 'dark' : 'light');
   // While a sign-in is under way the state is refreshed every second, so it shows as soon as it changes.
   const [fast, setFast] = useState(false);
@@ -64,7 +65,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
   // Nothing is ever locked. When a platform is not signed in yet, a reminder is shown above the page.
   const missing = state?.hosted && state.platformsReady === false ? state.missingPlatforms : [];
   const views = {
-    projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
+    dashboard: <Dashboard {...shared} />, projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
     account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
   };
 
@@ -87,7 +88,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
       </nav>
       <div className="layout__body">
         <header className="layout__top">
-          <div className="layout__context"><strong>TaskFixer</strong>{pageLabel !== 'Dashboard' ? <><span className="layout__sep">/</span><span className="layout__page">{pageLabel}</span></> : null}</div>
+          <div className="layout__context"><strong>TaskFixer</strong>{pageLabel !== 'Today' ? <><span className="layout__sep">/</span><span className="layout__page">{pageLabel}</span></> : null}</div>
           <div className="layout__actions">
             <button type="button" className="theme-toggle" onClick={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
               aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>
@@ -103,11 +104,11 @@ function MainApp({ auth, onLogout, refreshProfile }) {
             )}
           </div>
         </header>
-        <main className={`layout__main layout__main--${page || 'dashboard'}`}>
+        <main className={`layout__main layout__main--${page || 'today'}`}>
           {missing.length > 0 && page !== 'signins' && <div className="notice notice--warn" role="status"><div>Not signed in yet: <strong>{missing.join(', ')}</strong>. <a href="#/signins">Open Sign-ins</a> to read tickets from them. Everything else works meanwhile.</div></div>}
           {state?.storage?.warning && <div className="notice notice--warn" role="alert"><strong>Your data is not being kept.</strong> {state.storage.warning}</div>}
           {error && <div className="notice notice--danger">Cannot reach TaskFixer. Is its window still open? ({error})</div>}
-          {views[page] || <Dashboard {...shared} />}
+          {views[page] || <Today />}
         </main>
       </div>
     </div>

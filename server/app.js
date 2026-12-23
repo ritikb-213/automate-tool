@@ -15,6 +15,7 @@ import { openInVsCode, vsCodeCandidates } from './editor.js';
 import { createProvider, createUserProvider, createAiRouter, MODEL, EFFORT } from './ai/provider.js';
 import { geminiProvider } from './ai/gemini.js';
 import { createAsanaApi, ASANA_HOME } from './platforms/asanaApi.js';
+import { dayKey, readOpusToday, safeZone, shownDay } from './platforms/today.js';
 import { SYSTEM, CHAT, TICKET, TICKET_CHAT, wrap, parseJson } from './ai/prompts.js';
 import { parseFigmaUrl } from './figma/figma.js';
 import { createPipeline, touchedPaths } from './workflow/pipeline.js';
@@ -228,8 +229,10 @@ export function createApp(config, overrides = {}) {
   };
   const projectView = ({ profile, ...p }) => ({ ...p, frameworks: profile.frameworks, fileCount: profile.fileCount });
 
-  // Tasks found on the tracker but not imported yet.
-  let found = [];
+  // Tasks found on the tracker but not imported yet, kept for each person separately.
+  const mine = () => reqStorage.getStore() || getUserContext('local');
+  const found = () => (mine().found ||= []);
+  const setFound = (list) => { mine().found = list; };
   const imported = (key) => store.list('tasks').some((t) => t.externalKey === key);
   const mark = (items) => items.map((t) => ({ ...t, imported: imported(t.key) }));
 
@@ -246,7 +249,7 @@ export function createApp(config, overrides = {}) {
     if (trackers[key].api?.hasToken()) {
       const apiItems = mark((await trackers[key].api.listTasks()).map((t) => ({ ...t, platform: key })));
       noteSignIn(key, false);
-      found = [...found.filter((t) => t.platform !== key), ...apiItems];
+      setFound([...found().filter((t) => t.platform !== key), ...apiItems]);
       console.log(`[auth:${key}] fetched ${apiItems.length} task(s) via API`);
       return apiItems;
     }
@@ -263,7 +266,7 @@ export function createApp(config, overrides = {}) {
       throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
     }
     const items = mark((await extractTasks(page, provider)).map((t) => ({ ...t, platform: key })));
-    found = [...found.filter((t) => t.platform !== key), ...items];
+    setFound([...found().filter((t) => t.platform !== key), ...items]);
     console.log(`[auth:${key}] fetched ${items.length} task(s) from page`);
     return items;
   }
@@ -460,7 +463,7 @@ export function createApp(config, overrides = {}) {
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
       platformsReady: !missingPlatforms().length, missingPlatforms: missingPlatforms(),
-      hosted, storage: { persistent: storage.persistent, warning: storage.warning }, newTasks: found.filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
+      hosted, storage: { persistent: storage.persistent, warning: storage.warning }, newTasks: found().filter((t) => !t.imported).length, figma: !!config.figmaToken, dataDir: config.dataDir, backupDir: config.backupDir,
     };
   }));
   app.post('/api/settings', handle((req) => {
@@ -1109,7 +1112,7 @@ export function createApp(config, overrides = {}) {
   });
 
   // Task lists
-  app.get('/api/platforms/found', handle(() => mark(found)));
+  app.get('/api/platforms/found', handle(() => mark(found())));
   app.post('/api/platforms/:key/read', handle(async (req) => {
     await requireClaude();
     idle(req.params.key);
@@ -1121,7 +1124,7 @@ export function createApp(config, overrides = {}) {
     const { projectId, keys = [], analyze } = req.body;
     const project = mustGet('projects', projectId);
     const ids = [];
-    for (const item of found.filter((t) => keys.includes(t.key) && !imported(t.key))) {
+    for (const item of found().filter((t) => keys.includes(t.key) && !imported(t.key))) {
       const task = pipeline.createTask({
         projectId: project.id, title: item.title, description: item.description || item.title,
         // A link back to the list itself is not a page of its own, so it is not read again.
@@ -1130,10 +1133,110 @@ export function createApp(config, overrides = {}) {
       });
       ids.push(task.id);
     }
-    found = mark(found);
+    setFound(mark(found()));
     if (analyze) ids.forEach((id) => background(id, () => pipeline.analyze(id)));
     return { imported: ids.length };
   }));
+
+  // Today's tickets: fetched by themselves, for the person's own day, and shown project by project.
+  const FRESH_MS = 10 * 60_000;
+  const RETRY_MS = 2 * 60_000;
+  const connectedPlatforms = () => PLATFORMS.filter((p) => platform(p.key).connected);
+  const readers = overrides.todayReaders || { opusmaker: (options) => readOpusToday(trackers.opusmaker, { ...options, origin: new URL(platform('opusmaker').url).origin }) };
+
+  function refreshToday(timeZone) {
+    const ctx = mine();
+    ctx.todayZone = timeZone;
+    if (ctx.todayRun) return ctx.todayRun;
+    const date = dayKey(new Date(), timeZone);
+    ctx.todayRun = reqStorage.run(ctx, async () => {
+      const projects = new Set();
+      const tickets = [];
+      const errors = [];
+      let read = 0;
+      for (const { key, name } of connectedPlatforms()) {
+        try {
+          if (readers[key]) {
+            const result = await readers[key]({ today: date, timeZone });
+            result.projects.forEach((p) => projects.add(p));
+            tickets.push(...result.tickets);
+          } else {
+            await requireClaude();
+            for (const t of await readList(key)) {
+              const project = t.project || name;
+              projects.add(project);
+              if (shownDay(t.created, date) === date) tickets.push({ key: t.key, id: t.id, title: t.title, description: t.description, project, url: t.taskUrl, created: t.created, platform: key });
+            }
+          }
+          read += 1;
+        } catch (err) {
+          if (err.needsSignIn) noteSignIn(key, true);
+          errors.push(`${name}: ${redact(err.message)}`);
+        }
+      }
+      tickets.forEach((t) => projects.add(t.project || 'Other'));
+      // A failed check keeps what was already fetched for this same day, never an earlier one.
+      const before = ctx.today?.date === date ? ctx.today : null;
+      ctx.today = read || !before
+        ? { date, at: Date.now(), checked: read > 0, errors, projects: [...projects], tickets }
+        : { ...before, at: Date.now(), errors };
+    }).finally(() => { ctx.todayRun = null; });
+    return ctx.todayRun;
+  }
+  const staleToday = (ctx, date) => ctx.today?.date !== date || Date.now() - ctx.today.at > (ctx.today.errors.length ? RETRY_MS : FRESH_MS);
+
+  app.get('/api/today', handle((req) => {
+    const timeZone = safeZone(String(req.query.tz || ''));
+    const date = dayKey(new Date(), timeZone);
+    const ctx = mine();
+    const connected = connectedPlatforms().length > 0;
+    if (connected && staleToday(ctx, date)) refreshToday(timeZone).catch(() => {});
+    const now = ctx.today?.date === date ? ctx.today : null;
+    const folders = settings.read().folders || {};
+    const tasks = store.list('tasks');
+    return {
+      date, connected, loading: !!ctx.todayRun, checked: !!now?.checked, fetchedAt: now?.at || null, errors: now?.errors || [],
+      projects: (now?.projects || []).map((name) => {
+        const folder = folders[name] && store.get('projects', folders[name]);
+        return {
+          name, folder: folder ? { id: folder.id, name: folder.name } : null,
+          tickets: now.tickets.filter((t) => (t.project || 'Other') === name).map((t) => {
+            const task = tasks.find((x) => x.externalKey === t.key);
+            return { ...t, task: task ? { id: task.id, status: task.status } : null };
+          }),
+        };
+      }),
+    };
+  }));
+  app.post('/api/today/refresh', handle((req) => { refreshToday(safeZone(String(req.body.tz || ''))).catch(() => {}); }));
+  app.post('/api/today/folder', handle((req) => {
+    const project = String(req.body.project || '').slice(0, 200);
+    if (!project) throw new Error('Choose a project');
+    mustGet('projects', req.body.projectId);
+    settings.update({ folders: { ...settings.read().folders, [project]: req.body.projectId } });
+  }));
+  app.post('/api/today/fix', handle(async (req) => {
+    approved(req);
+    await requireClaude();
+    const name = String(req.body.project || '');
+    const folder = mustGet('projects', (settings.read().folders || {})[name]);
+    const tickets = (mine().today?.tickets || []).filter((t) => (t.project || 'Other') === name && !imported(t.key));
+    for (const t of tickets) {
+      // The ticket's own page is read again by the workflow, with its screenshots.
+      const task = pipeline.createTask({ projectId: folder.id, title: t.title, description: t.description || t.title, taskUrl: t.url || '', platform: t.platform,
+        external: { key: t.key, id: t.id, project: name, sourceUrl: t.url, created: t.created } });
+      background(task.id, () => pipeline.autofix(task.id));
+    }
+    return { started: tickets.length };
+  }));
+  // While the server is awake, everyone who has opened the page is kept up to date, including across midnight.
+  const daily = setInterval(() => {
+    for (const ctx of userContexts.values()) {
+      if (!ctx.todayZone) continue;
+      reqStorage.run(ctx, () => { if (connectedPlatforms().length && staleToday(ctx, dayKey(new Date(), ctx.todayZone))) refreshToday(ctx.todayZone).catch(() => {}); });
+    }
+  }, 15 * 60_000);
+  daily.unref();
 
   // The browser screen inside the app
   app.get('/api/browser/stream', (req, res) => {
@@ -1209,6 +1312,6 @@ export function createApp(config, overrides = {}) {
     return res.status(status).json({ error: status === 500 ? 'Something went wrong. Please try again.' : 'That request could not be read.' });
   });
 
-  const close = async () => { clearInterval(timer); clearInterval(healer); await Promise.all(Object.values(spaces).map((b) => b.close())); };
+  const close = async () => { clearInterval(timer); clearInterval(healer); clearInterval(daily); await Promise.all(Object.values(spaces).map((b) => b.close())); };
   return { app, store, pipeline, settings, close, checkForNewTasks };
 }

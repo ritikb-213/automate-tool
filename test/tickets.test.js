@@ -169,7 +169,7 @@ test('three platforms: login, use another account, ticket link to finished fix, 
   // A ticket link, with one click, for each platform.
   for (const [key, name] of Object.entries(NAMES)) {
     prompts.length = 0;
-    await page.goto(`${ui.url}/#/`);
+    await page.goto(`${ui.url}/#/dashboard`);
     // Only the link is given; the platform is recognised from it.
     await page.getByLabel('Ticket link').fill(`${platforms[key].url}/tickets/42`);
     assert.equal(await page.getByRole('radio', { name, exact: true }).getAttribute('aria-checked'), 'true');
@@ -214,7 +214,7 @@ test('three platforms: login, use another account, ticket link to finished fix, 
   await card('Asana').getByRole('button', { name: 'Log in to Asana' }).waitFor();
   assert.equal(await card('OpusMaker').getByRole('button', { name: 'Log out of OpusMaker' }).count(), 1);
   assert.equal(await card('DD Ticket').getByRole('button', { name: 'Log out of DD Ticket' }).count(), 1);
-  await page.goto(`${ui.url}/#/`);
+  await page.goto(`${ui.url}/#/dashboard`);
   await page.getByLabel('Ticket link').fill(`${platforms.asana.url}/tickets/42`);
   await button('Start Fixes Now').click();
   await page.getByText('The ticket link asks you to sign in', { exact: false }).first().waitFor({ timeout: 60_000 });
@@ -234,9 +234,9 @@ test('three platforms: login, use another account, ticket link to finished fix, 
 
   // Every screen works on a phone, with no trace of the old platform.
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const route of ['', 'projects', 'tasks', 'signins', 'settings', 'reports', 'chat', 'inspect']) {
+  for (const route of ['dashboard', 'projects', 'tasks', 'signins', 'settings', 'reports', 'chat', 'inspect']) {
     await page.goto(`${ui.url}/#/${route}`);
-    await page.locator(route ? '.page-title' : '.dashboard-hero').waitFor();
+    await page.locator(route === 'dashboard' ? '.dashboard-hero' : '.page-title').waitFor();
     await page.waitForTimeout(500);
     assert.doesNotMatch(await page.locator('body').innerText(), /opusriver/i, route);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `/${route} overflows on a phone`);

@@ -114,7 +114,7 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
   };
 
   // It opens straight on the dashboard, with no login.
-  await page.goto(ui.url);
+  await page.goto(`${ui.url}/#/dashboard`);
   await page.getByRole('heading', { name: 'Turn feedback into fixes.' }).waitFor();
   await snap('00-start');
   assert.equal(await page.getByRole('button', { name: 'Log out' }).count(), 0);
@@ -137,7 +137,7 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
   await button('Log in to OpusMaker').click();
   await button('Log out of OpusMaker').waitFor();
   await snap('03-all-connected');
-  await page.goto(`${ui.url}/#/`);
+  await page.goto(`${ui.url}/#/dashboard`);
   await page.getByText('Get started').waitFor();
   assert.equal((await call('/pick-folder', {}, {})).status, 403, 'another website cannot call the app');
 
@@ -243,7 +243,7 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
   assert.match(fs.readFileSync(path.join(project, 'style.css'), 'utf8'), /max-width: 900px[\s\S]*border-radius: 6px/, 'continued from the earlier work');
   await snap('05b-followup');
 
-  for (const [route, text, name] of [['', 'Completed Tasks', '07-dashboard'], ['projects', 'Add a project', '08-projects'], ['chat', 'Ask Claude', '09-chat'], ['inspect', 'Ask about this page', '10-inspect'], ['reports', 'View Report', '11-reports'], ['settings', 'Screenshot links', '12-settings']]) {
+  for (const [route, text, name] of [['dashboard', 'Completed Tasks', '07-dashboard'], ['projects', 'Add a project', '08-projects'], ['chat', 'Ask Claude', '09-chat'], ['inspect', 'Ask about this page', '10-inspect'], ['reports', 'View Report', '11-reports'], ['settings', 'Screenshot links', '12-settings']]) {
     await page.goto(`${ui.url}/#/${route}`);
     await page.getByText(text).first().waitFor();
     await page.waitForTimeout(500);
@@ -251,9 +251,9 @@ test('connect, import from the tracker, approve, verify, share, complete, undo',
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const route of ['', 'projects', 'tasks', `tasks/${task.id}`, 'inspect', 'settings']) {
+  for (const route of ['dashboard', 'projects', 'tasks', `tasks/${task.id}`, 'inspect', 'settings']) {
     await page.goto(`${ui.url}/#/${route}`);
-    await page.locator(route ? '.page-title' : '.dashboard-hero').waitFor();
+    await page.locator(route === 'dashboard' ? '.dashboard-hero' : '.page-title').waitFor();
     await page.waitForTimeout(800);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `/${route} overflows on a phone`);
   }

@@ -92,7 +92,7 @@ test('many tickets: parallel, no overwrites, memory, chat, report, waiting line'
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const snap = async (name) => shots && page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true });
-  await page.goto(ui.url);
+  await page.goto(`${ui.url}/#/dashboard`);
   const wanted = [[0, 'PADDING'], [0, 'COLOR'], [0, 'MARGIN'], [1, 'GAP'], [1, 'PADDING']];
   for (let i = 1; i < wanted.length; i += 1) await page.getByRole('button', { name: 'Work on More Tickets' }).click();
   for (const [i, [p, key]] of wanted.entries()) {
@@ -201,9 +201,9 @@ test('many tickets: parallel, no overwrites, memory, chat, report, waiting line'
 
   for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]]) {
     await page.setViewportSize({ width, height });
-    for (const route of ['', `tasks/${first.id}`, 'tasks', 'reports', 'signins', 'settings']) {
+    for (const route of ['dashboard', `tasks/${first.id}`, 'tasks', 'reports', 'signins', 'settings']) {
       await page.goto(`${ui.url}/#/${route}`);
-      await page.locator(route ? '.page-title' : '.dashboard-hero').waitFor();
+      await page.locator(route === 'dashboard' ? '.dashboard-hero' : '.page-title').waitFor();
       await page.waitForTimeout(500);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `/${route} overflows at ${width}px`);
       await snap(`m3-${width}-${route.split('/')[0] || 'home'}`);

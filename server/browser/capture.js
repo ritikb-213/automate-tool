@@ -315,6 +315,10 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     },
 
     /** Opens the website's real sign-in page in a normal window; resolves when you close it. */
+    /** Lets a platform reader walk through several pages of the signed-in site, then closes them. */
+    visit: (fn) => withPages((context, newPage) => fn(newPage)),
+    /** Lets a platform reader walk through several pages of the signed-in site, then closes them. */
+    visit: (fn) => withPages((context, newPage) => fn(newPage)),
     openSignIn(url, signal, onOpen, { sessionUrl = '', every = 2_000 } = {}) {
       const target = assertWebUrl(url);
       if (remoteSignIn) {
