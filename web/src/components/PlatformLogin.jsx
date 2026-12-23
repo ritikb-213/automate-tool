@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { ExternalLink, UserRoundPlus } from 'lucide-react';
 import { api } from '../api.js';
 import { Action, CONNECTION, Field, Notice } from './ui.jsx';
-import useExtension from './useExtension.js';
 import BrowserView from './BrowserView.jsx';
 
 /** Login, Use Another Account and Log out for one platform. Its own login page opens in a separate window. */
@@ -12,8 +11,6 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
   const hosted = hostedProp || !!platform.hosted;
   const [typed, setTyped] = useState(null);
   const address = typed ?? url;
-  const { extension } = platform;
-  const link = useExtension({ platformKey: key, address, reload, connected, expired: status === 'expired', enabled: !!extension });
   useEffect(() => {
     if (!signingIn) return undefined;
     const timer = setInterval(reload, 1000);
@@ -31,26 +28,11 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
       </Field>
       <p><span className={`badge badge--${status}`} role="status">{CONNECTION[status]}</span></p>
       <div className="row">
-        {extension && !connected && <Action disabled={signingIn || link.waiting} onClick={link.connect}>{link.waiting ? 'Waiting…' : `Connect ${name}`}</Action>}
-        {!connected && <Action variant={extension ? 'secondary' : 'primary'} icon={ExternalLink} disabled={signingIn || !address.trim()} onClick={() => run('signin', { url: address })}>{extension ? 'Use email and password instead' : `Log in to ${name}`}</Action>}
+        {!connected && <Action icon={ExternalLink} disabled={signingIn || !address.trim()} onClick={() => run('signin', { url: address })}>Log in to {name}</Action>}
         <Action variant="secondary" icon={UserRoundPlus} disabled={signingIn || !address.trim()} confirm={`Use another ${name} account? TaskFixer's saved ${name} sign-in is removed and the login page opens again.`} onClick={() => run('another', { approved: true, url: address })}>Use Another Account</Action>
         {connected && <Action variant="secondary" disabled={signingIn} confirm={`Log TaskFixer out of ${name}?`} onClick={() => run('disconnect', { approved: true })}>Log out of {name}</Action>}
       </div>
       {!signingIn && (connected || status === 'expired' || status === 'failed') && <Action variant="secondary" onClick={() => run('check', { url: checkUrl || address })}>Check connection</Action>}
-      {link.missing && !connected && (
-        <Notice>
-          <div>
-            <strong>One-time setup (Chrome or Edge on a computer)</strong>
-            <ol>
-              <li><a href="/taskfixer-connect.zip">Download TaskFixer Connect</a> and unzip it.</li>
-              <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <strong>Developer mode</strong>.</li>
-              <li>Click <strong>Load unpacked</strong>, pick the unzipped folder, then reload this page.</li>
-            </ol>
-          </div>
-        </Notice>
-      )}
-      {link.waiting && <Notice>Sign in to {name} in the tab that opened (Google is fine). This page connects by itself.</Notice>}
-      {link.error && !connected && <Notice tone="danger">{link.error}</Notice>}
       {status === 'authenticating' && (
         <>
           <Notice>
@@ -64,7 +46,7 @@ export default function PlatformLogin({ platform, reload, hosted: hostedProp = f
       )}
       {(status === 'connecting' || status === 'reconnecting') && <Notice>{status === 'reconnecting' ? 'Opening the login page again…' : `Checking the ${name} connection…`}</Notice>}
       {status === 'expired' && !error && <Notice tone="warn">Your {name} sign-in has expired. Log in again.</Notice>}
-      {error && !signingIn && !link.waiting && !link.error && <Notice tone="danger">{error}</Notice>}
+      {error && !signingIn && <Notice tone="danger">{error}</Notice>}
     </>
   );
 }

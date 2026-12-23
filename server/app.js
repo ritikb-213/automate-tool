@@ -7,9 +7,6 @@ import spawn from 'cross-spawn';
 import { APP_ROOT } from './config.js';
 import { createStore, newId } from './store.js';
 import { createSettings } from './settings.js';
-import { extensionFiles, zip } from './extension/package.js';
-import { createPairing } from './auth/pairing.js';
-import { siteState } from './browser/siteState.js';
 import { createUserAuth, passwordProblems } from './auth/users.js';
 import { createMailer } from './auth/mailer.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
@@ -284,7 +281,7 @@ export function createApp(config, overrides = {}) {
     const origin = req.headers.origin;
     const badHost = !allowRemote && !['localhost', '127.0.0.1'].includes(host);
     const badOrigin = origin && (allowRemote
-      ? !(req.path.startsWith('/api/connect/') && origin.startsWith('chrome-extension://')) && origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}` && !config.allowedOrigins.includes(origin)
+      ? origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}` && !config.allowedOrigins.includes(origin)
       : !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin));
     if (badHost || badOrigin || (req.method !== 'GET' && req.headers['x-taskfixer'] !== '1')) {
       return res.status(403).json({ error: 'Request refused' });
@@ -401,40 +398,6 @@ export function createApp(config, overrides = {}) {
     userAuth.clearCookie(res, req);
   }));
 
-  // ---- Signing in on your own computer (for Google sign-in, which a server's browser is not allowed to do).
-  const pairing = createPairing();
-  app.post('/api/platforms/:key/pair', authRoute((req) => {
-    const user = mustBeSignedIn(req);
-    if (!allowRemote) throw new Error('This is only needed on the online TaskFixer.');
-    const { key } = req.params;
-    const saved = getUserContext(user.id).settings.read().platforms[key] || {};
-    const url = req.body?.url || saved.url || PLATFORMS.find((p) => p.key === key)?.home;
-    if (!PLATFORMS.some((p) => p.key === key) || !url) throw new Error('Enter the platform address first.');
-    reqStorage.run(getUserContext(user.id), () => savePlatform(key, { url: typedUrl(url) }));
-    return { code: pairing.create(user.id, key) };
-  }));
-  const pairedWith = (entry) => {
-    if (!entry) throw Object.assign(new Error('That connect code is wrong, used or expired. Get a new one in TaskFixer.'), { status: 400 });
-    return entry;
-  };
-  // No session here: the one-time code, made by the signed-in person, is the permission, and it can only add a sign-in.
-  app.post('/api/connect/info', authRoute((req) => {
-    userAuth.limiter.hit(`connect:${req.ip}`, 30, 15 * 60_000);
-    const { userId, key } = pairedWith(pairing.peek(req.body?.code));
-    return reqStorage.run(getUserContext(userId), () => ({ key, name: platform(key).name, url: platform(key).url, account: userAuth.profile(userId).email || userAuth.profile(userId).username }));
-  }));
-  app.post('/api/connect/upload', authRoute((req) => {
-    userAuth.limiter.hit(`connect:${req.ip}`, 30, 15 * 60_000);
-    const { userId, key } = pairedWith(pairing.take(req.body?.code));
-    return reqStorage.run(getUserContext(userId), () => addSignIn(key, req.body || {}));
-  }));
-
-  // The browser extension, made for whatever address it is downloaded from. It holds no secrets.
-  app.get('/taskfixer-connect.zip', (req, res) => {
-    const origin = config.publicUrl || `${req.protocol}://${req.get('host')}`;
-    res.type('application/zip').attachment('taskfixer-connect.zip').send(zip(extensionFiles(origin, connectable)));
-  });
-
   app.use(['/api', '/files', '/reads'], (req, res, next) => {
     if (!allowRemote) return reqStorage.run(getUserContext('local'), next);
     const user = userAuth.readSession(req);
@@ -483,7 +446,7 @@ export function createApp(config, overrides = {}) {
       platforms: PLATFORMS.map((p) => {
         const saved = platform(p.key);
         const { signingIn, phase, error } = signIns[p.key];
-        return { ...saved, hosted, extension: hosted && !!p.connect, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
+        return { ...saved, hosted, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
       platformsReady: !missingPlatforms().length, missingPlatforms: missingPlatforms(),
@@ -568,24 +531,6 @@ export function createApp(config, overrides = {}) {
     noteSignIn(key, page.needsSignIn);
     signIns[key].detail = page.needsSignIn ? `The server's browser opened ${redact(page.url || url).split('?')[0]} and found ${page.signInWhy || 'a sign-in page'}.` : '';
     return !page.needsSignIn;
-  }
-  async function addSignIn(key, { state, at }) {
-    idle(key);
-    const { name, url } = platform(key);
-    const mine = siteState(state, url);
-    if (!mine.cookies.length && !mine.origins.length) throw new Error(`No ${name} sign-in was in what was sent.`);
-    Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '' });
-    try {
-      await trackers[key].importState(mine);
-      const signedInAt = signedInAddress(url, at);
-      const ok = await checkSignIn(key, signedInAt || url);
-      if (ok && signedInAt) savePlatform(key, { url: signedInAt });
-      const message = ok ? '' : signIns[key].publicPage ? `The address is ${name}'s public home page. Put your task list address in TaskFixer and try again.` : `${name} still asked the server to sign in. ${signIns[key].detail || ''}`.trim();
-      signIns[key].error = message;
-      return { connected: ok, message };
-    } finally {
-      Object.assign(signIns[key], { signingIn: false, phase: '' });
-    }
   }
   function signIn(key, address, again = false) {
     const { name } = platform(key);

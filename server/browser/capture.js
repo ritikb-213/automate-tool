@@ -326,18 +326,6 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       });
     },
 
-    /** Replaces this browser's sign-in with one made on the person's own computer (server only). */
-    importState(state) {
-      return exclusive(async () => {
-        if (!remoteSignIn) throw new Error('This is only needed on the online TaskFixer.');
-        if (opening) await (await opening).close().catch(() => {});
-        opening = null;
-        fs.rmSync(profile, { recursive: true, force: true });
-        fs.mkdirSync(path.dirname(cookieFile), { recursive: true });
-        fs.writeFileSync(cookieFile, JSON.stringify(state), { mode: 0o600 });
-      });
-    },
-
     async close() {
       clearInterval(cookieTimer);
       await saveCookies();
