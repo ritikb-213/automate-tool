@@ -48,10 +48,12 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
   // profile: cookies, and the local storage some sites keep their sign-in in. Cookies with no expiry date get a long life.
   const cookieFile = `${profile}.cookies.json`;
   const KEEP_DAYS = 30;
+  const logAuth = (msg) => console.log(`[browser:${profileName}] ${msg}`);
+  const safeUrl = (u) => { try { const parsed = new URL(u); return `${parsed.origin}${parsed.pathname}`; } catch { return String(u || '').split('?')[0]; } };
   const restoreCookies = async (context) => {
     if (!remoteSignIn) return;
     let saved;
-    try { saved = JSON.parse(fs.readFileSync(cookieFile, 'utf8')); } catch { return; /* nothing saved yet */ }
+    try { saved = JSON.parse(fs.readFileSync(cookieFile, 'utf8')); } catch { logAuth('no saved session file yet'); return; }
     try {
       // Files written by earlier versions hold just the list of cookies.
       const { cookies = [], origins = [] } = Array.isArray(saved) ? { cookies: saved } : saved;
@@ -67,7 +69,8 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
           await page.evaluate((list) => { for (const { name, value } of list) if (localStorage.getItem(name) === null) localStorage.setItem(name, value); }, items);
         } catch { /* one site failing must not stop the others */ } finally { await page.close().catch(() => {}); }
       }
-    } catch { /* a damaged file: the person signs in again */ }
+      logAuth(`restored session (${fresh.length} cookies, ${origins.length} origins)`);
+    } catch (err) { logAuth(`failed to restore session: ${err.message}`); /* a damaged file: the person signs in again */ }
   };
   const saveCookies = async () => {
     if (!remoteSignIn || !opening) return;
@@ -77,6 +80,7 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
       if (!state.cookies.length && !state.origins.length) return;
       fs.mkdirSync(path.dirname(cookieFile), { recursive: true });
       fs.writeFileSync(cookieFile, JSON.stringify(state), { mode: 0o600 });
+      logAuth(`saved session (${state.cookies.length} cookies, ${state.origins.length} origins)`);
     } catch { /* the browser is closing */ }
   };
   const cookieTimer = remoteSignIn ? setInterval(saveCookies, 30_000) : null;
@@ -119,10 +123,17 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
   });
 
   async function goto(page, url, { quick = false } = {}) {
-    // A sign-in check only needs to know which page opens, so it does not scroll or wait for animations.
+    // A sign-in check waits for the initial load and any quick client-side auth redirect, without scrolling or animations.
     if (quick) {
       const first = await page.goto(assertWebUrl(url), { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      await page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
+      // Give SPAs like Asana / OpusMaker a brief window if an auth redirect just started.
+      const before = page.url();
+      if (/\/(log-?in|sign-?in|sso|auth|oauth|callback)(\/|\.|$)/i.test(before) || before.includes('accounts.google.com')) {
+        await page.waitForURL((u) => !/\/(log-?in|sign-?in|sso|auth|oauth|callback)(\/|\.|$)/i.test(u.pathname) && u.hostname !== 'accounts.google.com', { timeout: 5_000 }).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: 3_000 }).catch(() => {});
+      }
+      logAuth(`quick nav ${safeUrl(url)} -> ${safeUrl(page.url())}`);
       return first;
     }
     const response = await page.goto(assertWebUrl(url), { waitUntil: 'load', timeout: 45_000 });
@@ -285,9 +296,12 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
         // On a server there is no window to open: the login page is shown on the app's own browser screen,
         // and this waits until "I've signed in" (or the time limit) ends it. The same profile keeps the sign-in.
         return exclusive(async () => {
+          logAuth(`opening remote sign-in screen: ${safeUrl(target)}`);
           onOpen?.();
           await live.open(target);
           if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+          // Let any in-flight redirect or cookie write finish before persisting session state.
+          await live.settle?.().catch(() => {});
           await saveCookies();
         });
       }
@@ -296,8 +310,11 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
         // Only one program can use a profile at a time.
         if (opening) await (await opening).close();
         fs.mkdirSync(profile, { recursive: true });
+        logAuth(`opening local sign-in window (${signIn.channel || 'browser'}): ${safeUrl(target)}`);
         onOpen?.();
         await (signIn.open || openNormalWindow)({ executablePath: signIn.executablePath, dir: profile, url: target, signal });
+        // Give Chrome a brief moment to flush SQLite cookie DB and release profile lock on exit.
+        await new Promise((r) => setTimeout(r, 400));
       });
     },
 
@@ -316,13 +333,29 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     sessionState(url) {
       return withPages(async (context) => {
         try {
-          const res = await context.request.get(url, { timeout: 30_000, maxRedirects: 0 });
-          if (res.status() === 401) return 'signed_out';
-          if (res.status() !== 200 || !/json/.test(res.headers()['content-type'] || '')) return 'unknown';
+          const res = await context.request.get(url, { timeout: 30_000, maxRedirects: 2 });
+          const status = res.status();
+          if (status === 401 || status === 403) {
+            logAuth(`session check ${safeUrl(url)} -> HTTP ${status} (signed_out)`);
+            return 'signed_out';
+          }
+          if (status !== 200 || !/json/.test(res.headers()['content-type'] || '')) {
+            logAuth(`session check ${safeUrl(url)} -> HTTP ${status} (unknown)`);
+            return 'unknown';
+          }
           const body = await res.json();
-          if (body === null) return 'signed_out';
-          return body.user || body.session ? 'signed_in' : 'unknown';
-        } catch { return 'unknown'; }
+          if (body === null) {
+            logAuth(`session check ${safeUrl(url)} -> null (signed_out)`);
+            return 'signed_out';
+          }
+          const signedIn = !!(body.user || body.session || body.authenticated === true || body.data?.user || body.data?.session);
+          const result = signedIn ? 'signed_in' : 'unknown';
+          logAuth(`session check ${safeUrl(url)} -> ${result}`);
+          return result;
+        } catch (err) {
+          logAuth(`session check ${safeUrl(url)} error: ${err.message}`);
+          return 'unknown';
+        }
       });
     },
 
@@ -383,6 +416,11 @@ function createLiveView(getContext, readPage) {
   return {
     info,
     reset() { page = null; cast = null; frame = null; send({ type: 'info', open: false, url: '', title: '', size, ...LIVE[size] }); },
+    async settle() {
+      if (!page) return;
+      await page.waitForLoadState('domcontentloaded', { timeout: 4_000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => {});
+    },
     subscribe(fn) {
       listeners.add(fn);
       info().then((i) => { fn({ type: 'info', ...i }); if (frame) fn({ type: 'frame', data: frame }); });

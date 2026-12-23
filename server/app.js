@@ -113,6 +113,7 @@ export function createApp(config, overrides = {}) {
   const trackers = proxyFor('trackers');
   const spaces = proxyFor('spaces');
   const pipeline = proxyFor('pipeline');
+  const signIns = proxyFor('signIns');
 
   function getUserContext(userId) {
     if (userContexts.has(userId)) return userContexts.get(userId);
@@ -180,7 +181,8 @@ export function createApp(config, overrides = {}) {
     });
     uPipeline.recover();
     uPipeline.removeLeftovers();
-    const ctx = { store: uStore, settings: uSettings, browser: uBrowser, trackers: uTrackers, spaces: uSpaces, pipeline: uPipeline, provider: uProvider };
+    const uSignIns = Object.fromEntries(PLATFORMS.map((p) => [p.key, { signingIn: false, phase: '', error: '', detail: '', publicPage: false, window: null, job: null }]));
+    const ctx = { store: uStore, settings: uSettings, browser: uBrowser, trackers: uTrackers, spaces: uSpaces, pipeline: uPipeline, provider: uProvider, signIns: uSignIns };
     userContexts.set(userId, ctx);
     return ctx;
   }
@@ -245,16 +247,24 @@ export function createApp(config, overrides = {}) {
       const apiItems = mark((await trackers[key].api.listTasks()).map((t) => ({ ...t, platform: key })));
       noteSignIn(key, false);
       found = [...found.filter((t) => t.platform !== key), ...apiItems];
+      console.log(`[auth:${key}] fetched ${apiItems.length} task(s) via API`);
       return apiItems;
     }
     const page = await trackers[key].readUrl(url);
-    if (isPublicPage(page)) throw new Error(publicPageMessage(name));
+    if (isPublicPage(page)) {
+      console.log(`[auth:${key}] readList blocked: public homepage`);
+      throw new Error(publicPageMessage(name));
+    }
     const session = await siteSession(key);
     noteSignIn(key, page.needsSignIn && session !== 'signed_in');
     if (page.needsSignIn && session === 'signed_in') throw new Error(`You are signed in to ${name}, but this address asks to log in. Check the ${name} address.`);
-    if (page.needsSignIn) throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
+    if (page.needsSignIn) {
+      console.log(`[auth:${key}] readList blocked: ${page.signInWhy || 'sign-in required'}`);
+      throw new Error(`Sign in to ${name} first (Log in to ${name}).`);
+    }
     const items = mark((await extractTasks(page, provider)).map((t) => ({ ...t, platform: key })));
     found = [...found.filter((t) => t.platform !== key), ...items];
+    console.log(`[auth:${key}] fetched ${items.length} task(s) from page`);
     return items;
   }
   async function checkForNewTasks() {
@@ -497,60 +507,77 @@ export function createApp(config, overrides = {}) {
     settings.update({ claudeConnected: false });
   }));
 
-  // Platform sign-in: the platform's own login page opens in a normal window, using a browser profile kept for it alone.
-  const signIns = Object.fromEntries(PLATFORMS.map((p) => [p.key, { signingIn: false, phase: '', error: '', window: null }]));
+  // Platform sign-in: the platform's own login page opens in a normal window (or hosted live screen), using a browser profile kept for it alone.
   const idle = (key) => {
     if (signIns[key].signingIn) throw new Error(`Close the ${platform(key).name} window first.`);
   };
   const needsLoginMessage = (name, afterWindow) => hosted
     ? `${name} did not open as signed in for this server's browser. Being signed in on your own computer does not carry over, because this server runs its own private browser. Press "Log in to ${name}", sign in on the screen shown here once, then press "I've signed in". It is remembered for next time.`
-    : `${name} ${afterWindow ? 'still ' : ''}asks you to sign in. Open the login page again and finish signing in.`;
-  /** A light look at the platform's page: does it open without asking you to sign in? */
+    : `${name} ${afterWindow ? 'still ' : ''}asks you to sign in inside TaskFixer's browser profile. (Cookies from your everyday Chrome cannot be read directly.) Open the login page and finish signing in.`;
   /** The site's own answer about the sign-in, where it offers one. Page wording is only a fallback. */
-  async function siteSession(key) {
+  async function siteSession(key, checkUrl) {
     const site = connectable.find((p) => p.key === key)?.connect;
-    const saved = platform(key).url;
-    if (!hosted || !site?.session || !saved || new URL(saved).hostname.replace(/^www\./, '') !== new URL(site.origin).hostname) return 'unknown';
+    const saved = checkUrl || platform(key).url;
+    if (!site?.session || !saved) return 'unknown';
+    const savedHost = new URL(saved).hostname.replace(/^www\./, '');
+    const siteHost = new URL(site.origin).hostname.replace(/^www\./, '');
+    if (savedHost !== siteHost) return 'unknown';
     return trackers[key].sessionState(`${site.origin}${site.session}`);
   }
   async function checkSignIn(key, url) {
-    const session = await siteSession(key);
+    const name = platform(key).name;
+    console.log(`[auth:${key}] checking session for ${name}`);
+    const session = await siteSession(key, url);
     if (session !== 'unknown') {
       signIns[key].publicPage = false;
       noteSignIn(key, session === 'signed_out');
-      signIns[key].detail = session === 'signed_out' ? `${platform(key).name} says this sign-in is no longer valid.` : '';
+      signIns[key].detail = session === 'signed_out' ? `${name} says this sign-in is no longer valid.` : '';
+      console.log(`[auth:${key}] session API result: ${session}`);
       return session === 'signed_in';
     }
     const page = await trackers[key].readUrl(url, { quick: true });
     signIns[key].publicPage = isPublicPage(page);
     if (signIns[key].publicPage) {
       savePlatform(key, { connected: false });
-      signIns[key].detail = publicPageMessage(platform(key).name);
+      signIns[key].detail = publicPageMessage(name);
+      console.log(`[auth:${key}] detected public homepage — not confirmed signed in`);
       return false;
     }
     noteSignIn(key, page.needsSignIn);
-    signIns[key].detail = page.needsSignIn ? `The server's browser opened ${redact(page.url || url).split('?')[0]} and found ${page.signInWhy || 'a sign-in page'}.` : '';
+    const safeFinalUrl = redact(page.url || url).split('?')[0];
+    signIns[key].detail = page.needsSignIn ? `Opened ${safeFinalUrl} and found ${page.signInWhy || 'a sign-in page'}.` : '';
+    console.log(`[auth:${key}] page check result: ${page.needsSignIn ? `signed_out (${page.signInWhy})` : 'signed_in'} at ${safeFinalUrl}`);
     return !page.needsSignIn;
   }
   function signIn(key, address, again = false) {
     const { name } = platform(key);
     const url = typedUrl(address);
     const window = new AbortController();
-    Object.assign(signIns[key], { signingIn: true, phase: again ? 'reconnecting' : 'connecting', error: '', window });
+    Object.assign(signIns[key], { signingIn: true, phase: again ? 'reconnecting' : 'connecting', error: '', detail: '', window });
     // A window left open for a quarter of an hour is closed and checked.
     const timeout = setTimeout(() => window.abort(), 15 * 60_000);
     timeout.unref();
-    trackers[key].openSignIn(url, window.signal, () => { signIns[key].phase = 'authenticating'; })
+    const job = trackers[key].openSignIn(url, window.signal, () => { signIns[key].phase = 'authenticating'; })
       .then(async () => {
         signIns[key].phase = 'connecting';
-        const signedInAt = signedInAddress(url, (await trackers[key].live?.info?.())?.url);
+        const liveUrl = (await trackers[key].live?.info?.())?.url;
+        const signedInAt = signedInAddress(url, liveUrl);
         const target = signedInAt || url;
+        console.log(`[auth:${key}] sign-in finished, checking target`);
         const ok = await checkSignIn(key, target);
         if (ok && signedInAt) savePlatform(key, { url: signedInAt });
-        if (!ok) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : needsLoginMessage(name, true);
+        if (!ok) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : `${needsLoginMessage(name, true)} ${signIns[key].detail || ''}`.trim();
+        else signIns[key].error = '';
       })
-      .catch((err) => { signIns[key].error = redact(err.message).split('\n')[0]; })
-      .finally(() => { clearTimeout(timeout); Object.assign(signIns[key], { signingIn: false, phase: '', window: null }); });
+      .catch((err) => {
+        console.log(`[auth:${key}] sign-in error: ${redact(err.message).split('\n')[0]}`);
+        signIns[key].error = redact(err.message).split('\n')[0];
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        Object.assign(signIns[key], { signingIn: false, phase: '', window: null, job: null });
+      });
+    signIns[key].job = job;
   }
   const addressOf = (req) => {
     const { key } = req.params;
@@ -573,16 +600,26 @@ export function createApp(config, overrides = {}) {
     savePlatform(key, { url });
     signIn(key, url, platform(key).expired);
   }));
-  // "I've signed in": closes the window this tool opened and checks at once. Without a window it just checks.
+  // "I've signed in": closes the window this tool opened, waits for the redirect/session check to finish, and returns the fresh status.
   app.post('/api/platforms/:key/check', handle(async (req) => {
     const url = addressOf(req);
     const { key } = req.params;
-    if (signIns[key].signingIn) { signIns[key].window?.abort(); return; }
-    Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '' });
+    if (signIns[key].signingIn) {
+      const activeJob = signIns[key].job;
+      signIns[key].window?.abort();
+      if (activeJob) await activeJob.catch(() => {});
+      const saved = platform(key);
+      return { ok: true, connected: saved.connected, error: signIns[key].error || '', detail: signIns[key].detail || '' };
+    }
+    Object.assign(signIns[key], { signingIn: true, phase: 'connecting', error: '', detail: '' });
     try {
-      if (!(await checkSignIn(key, url))) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : `${needsLoginMessage(platform(key).name, false)} ${signIns[key].detail || ''}`.trim();
+      const ok = await checkSignIn(key, url);
+      if (!ok) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : `${needsLoginMessage(platform(key).name, false)} ${signIns[key].detail || ''}`.trim();
+      const saved = platform(key);
+      return { ok: true, connected: saved.connected, error: signIns[key].error || '', detail: signIns[key].detail || '' };
     } catch (err) {
       signIns[key].error = redact(err.message).split('\n')[0];
+      return { ok: false, connected: false, error: signIns[key].error };
     } finally {
       Object.assign(signIns[key], { signingIn: false, phase: '' });
     }
