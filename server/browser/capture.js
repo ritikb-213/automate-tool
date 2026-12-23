@@ -290,7 +290,7 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
     },
 
     /** Opens the website's real sign-in page in a normal window; resolves when you close it. */
-    openSignIn(url, signal, onOpen) {
+    openSignIn(url, signal, onOpen, { sessionUrl = '', every = 2_000 } = {}) {
       const target = assertWebUrl(url);
       if (remoteSignIn) {
         // On a server there is no window to open: the login page is shown on the app's own browser screen,
@@ -299,10 +299,33 @@ export function createBrowser(dataDir, { profileName = 'browser-profile', headle
           logAuth(`opening remote sign-in screen: ${safeUrl(target)}`);
           onOpen?.();
           await live.open(target);
-          if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+          // While the screen is open: leave Google's page (it refuses this browser), and finish as soon as the site
+          // says the person is signed in. Without a session address, "I've signed in" ends it.
+          let google = false;
+          const pause = () => new Promise((resolve) => {
+            const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+            const timer = setTimeout(done, every);
+            signal.addEventListener('abort', done);
+          });
+          while (!signal.aborted) {
+            await pause();
+            if (signal.aborted) break;
+            try {
+              if (/^https:\/\/accounts\.google\.com\//.test((await live.info()).url || '')) {
+                google = true;
+                logAuth('Google refuses sign-in in a server browser: returning to the login page');
+                await live.leave(target);
+              } else if (sessionUrl) {
+                const res = await (await getContext()).request.get(sessionUrl, { timeout: 10_000 });
+                const body = res.ok() ? await res.json() : null;
+                if (body?.user || body?.session) { logAuth('signed in: closing the screen'); break; }
+              }
+            } catch { /* the page is between two addresses: look again */ }
+          }
           // Let any in-flight redirect or cookie write finish before persisting session state.
           await live.settle?.().catch(() => {});
           await saveCookies();
+          return { google };
         });
       }
       return exclusive(async () => {
@@ -432,6 +455,12 @@ function createLiveView(getContext, readPage) {
       if (!page) await attach(await (await getContext()).newPage());
       await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 45_000 });
       return info();
+    },
+    /** Goes back to an address. A pop-up window is simply closed. */
+    async leave(url) {
+      const shown = current();
+      if (await shown.opener()) await shown.close();
+      else await shown.goto(assertWebUrl(url), { waitUntil: 'domcontentloaded', timeout: 45_000 });
     },
     async navigate(action) {
       const run = { back: () => current().goBack(), forward: () => current().goForward(), reload: () => current().reload() }[action];

@@ -557,8 +557,13 @@ export function createApp(config, overrides = {}) {
     // A window left open for a quarter of an hour is closed and checked.
     const timeout = setTimeout(() => window.abort(), 15 * 60_000);
     timeout.unref();
-    const job = trackers[key].openSignIn(url, window.signal, () => { signIns[key].phase = 'authenticating'; })
-      .then(async () => {
+    // On the server's screen: start on the login page itself, and finish by itself where the site can say who is signed in.
+    const site = connectable.find((p) => p.key === key)?.connect;
+    const bare = (u) => new URL(u).hostname.replace(/^www\./, '');
+    const known = hosted && !!site && bare(url) === bare(site.origin);
+    const first = known && site.login && new URL(url).pathname === '/' ? site.login : url;
+    const job = trackers[key].openSignIn(first, window.signal, () => { signIns[key].phase = 'authenticating'; }, { sessionUrl: known && site.session ? `${site.origin}${site.session}` : '' })
+      .then(async (screen) => {
         signIns[key].phase = 'connecting';
         const liveUrl = (await trackers[key].live?.info?.())?.url;
         const signedInAt = signedInAddress(url, liveUrl);
@@ -569,7 +574,7 @@ export function createApp(config, overrides = {}) {
         if (!ok) signIns[key].error = signIns[key].publicPage ? signIns[key].detail : `${needsLoginMessage(name, true)} ${signIns[key].detail || ''}`.trim();
         else signIns[key].error = '';
         // Say what really happened when the person ended up on Google's refusal page.
-        if (!ok && hosted && /^https:\/\/accounts\.google\.com\//.test(liveUrl || '')) {
+        if (!ok && hosted && (screen?.google || /^https:\/\/accounts\.google\.com\//.test(liveUrl || ''))) {
           signIns[key].error = `Google does not allow sign-in on this screen. Use your ${name} email and password instead.`;
           console.log(`[auth:${key}] sign-in stopped at Google, which refuses server browsers`);
         }
