@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Globe, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { api, useApi } from '../api.js';
+import SaveToFolder from '../components/SaveToFolder.jsx';
 import { Action, BUSY, CATEGORY, Card, Notice, Status } from '../components/ui.jsx';
 import BrowserView from '../components/BrowserView.jsx';
 import TicketChat from '../components/TicketChat.jsx';
@@ -164,6 +165,7 @@ export default function Workspace({ id, state, reload: reloadState }) {
         </Notice>
       )}
       <FigmaLink key={`${task.id}${task.figmaUrl}`} task={task} act={act} connected={state?.figma} />
+      {state?.hosted && (task.changes?.length > 0 || task.restored) && <SaveToFolder task={task} />}
       <Progress task={task} act={act} />
       {busy && <Notice>{task.log.at(-1)?.message || 'Working…'}</Notice>}
       {task.error && !busy && <Notice tone="danger">{task.error}</Notice>}

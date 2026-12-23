@@ -852,6 +852,23 @@ export function createApp(config, overrides = {}) {
   // Tasks
   app.get('/api/tasks', handle(() => store.list('tasks').map(summary)));
   app.post('/api/tasks', handle((req) => summary(pipeline.createTask(req.body))));
+  // The files a task changed, exactly as they are, so the person's own browser can save them into their folder.
+  app.get('/api/tasks/:id/changed', handle((req) => {
+    const task = mustGet('tasks', req.params.id);
+    const project = mustGet('projects', task.projectId);
+    const backups = task.backups?.length ? task.backups : [task.backup].filter(Boolean);
+    const paths = [...new Set([...(task.changes || []), ...backups.flatMap((b) => b.changes || [])].map((c) => normalizeRel(c.path)))].filter((p) => !isSecretPath(p));
+    const read = (full) => (fs.existsSync(full) ? fs.readFileSync(full).toString('base64') : null);
+    const original = (file) => {
+      // The oldest copy is the file as it was before this task.
+      for (const backup of backups) {
+        const copy = path.join(backup.dir, 'files', file);
+        if (fs.existsSync(copy)) return read(copy);
+      }
+      return null;
+    };
+    return { files: paths.map((p) => ({ path: p, original: original(p), current: read(resolveInside(project.folder, p)) })) };
+  }));
   app.get('/api/tasks/:id', handle((req) => {
     const task = mustGet('tasks', req.params.id);
     const project = mustGet('projects', task.projectId);
