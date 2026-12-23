@@ -14,10 +14,6 @@ import Chat from './pages/Chat.jsx';
 import Inspect from './pages/Inspect.jsx';
 import Reports from './pages/Reports.jsx';
 import Settings from './pages/Settings.jsx';
-import ImportTickets from './pages/ImportTickets.jsx';
-import { hasImport, keepImport } from './ticketButton.js';
-
-keepImport();
 
 const NAV = [
   ['', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderOpen], ['tasks', 'Tickets', ClipboardList],
@@ -46,7 +42,7 @@ export default function App() {
 
   if (!auth.checked) return <div className="muted" style={{ padding: 48, textAlign: 'center' }}>Loading TaskFixer...</div>;
   if (auth.authRequired && !auth.user) {
-    return <Auth config={auth.config} onDone={(user) => { window.location.hash = hasImport() ? '#/import' : ''; setAuth((a) => ({ ...a, checked: true, authRequired: true, user })); loadMe(); }} />;
+    return <Auth config={auth.config} onDone={(user) => { window.location.hash = ''; setAuth((a) => ({ ...a, checked: true, authRequired: true, user })); loadMe(); }} />;
   }
   return <MainApp auth={auth} refreshProfile={loadMe} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); window.location.hash = ''; setAuth((a) => ({ ...a, user: null })); loadMe(); }} />;
 }
@@ -69,7 +65,7 @@ function MainApp({ auth, onLogout, refreshProfile }) {
   const missing = state?.hosted && state.platformsReady === false ? state.missingPlatforms : [];
   const views = {
     projects: <Projects />, tasks: id ? <Workspace key={id} id={id} {...shared} /> : <Tasks {...shared} />,
-    account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, import: <ImportTickets />, settings: <Settings {...shared} />,
+    account: <Account onLogout={onLogout} onProfile={refreshProfile} />, chat: <Chat />, signins: <SignIns {...shared} />, inspect: <Inspect />, reports: <Reports />, settings: <Settings {...shared} />,
   };
 
   return (
