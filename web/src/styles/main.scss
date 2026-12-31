@@ -172,7 +172,7 @@ img {
 
     &--active {
       color: #fff;
-      background: #625bf6;
+      background: #2563eb;
       box-shadow: 0 8px 18px rgba(98, 91, 246, 0.24);
     }
 
@@ -1352,7 +1352,7 @@ img {
 :root[data-theme='dark'] .button--secondary:hover:not(:disabled),
 :root[data-theme='dark'] .theme-toggle:hover {
   background: #29344a !important;
-  border-color: #625bf6 !important;
+  border-color: #2563eb !important;
 }
 
 :root[data-theme='dark'] .steps__item,
@@ -1767,7 +1767,7 @@ a.button {
     width: 28px;
     height: 28px;
     border-radius: 50%;
-    background: linear-gradient(135deg, #625bf6, #8b5cf6);
+    background: linear-gradient(135deg, #2563eb, #3b82f6);
     color: #fff;
     font-size: 13px;
     font-weight: 700;
@@ -1788,7 +1788,7 @@ a.button {
     width: 56px;
     height: 56px;
     border-radius: 50%;
-    background: linear-gradient(135deg, #625bf6, #8b5cf6);
+    background: linear-gradient(135deg, #2563eb, #3b82f6);
     color: #fff;
     font-size: 22px;
     font-weight: 700;

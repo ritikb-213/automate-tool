@@ -7,9 +7,9 @@ export function LogoMark({ size = 32 }) {
     <svg className="logo-mark" width={size} height={size} viewBox="0 0 48 48" role="img" aria-label="TaskFixer" focusable="false">
       <defs>
         <linearGradient id={`g${id}`} x1="6" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#7c6cff" />
-          <stop offset="0.55" stopColor="#5b3df0" />
-          <stop offset="1" stopColor="#2f1fc2" />
+          <stop offset="0" stopColor="#3b82f6" />
+          <stop offset="0.55" stopColor="#2563eb" />
+          <stop offset="1" stopColor="#1d4ed8" />
         </linearGradient>
         <radialGradient id={`h${id}`} cx="0.25" cy="0.1" r="0.8">
           <stop offset="0" stopColor="#ffffff" stopOpacity="0.38" />
