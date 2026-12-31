@@ -378,6 +378,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     for (let round = 0; round < 3; round += 1) {
       log(task, `Reading ${Object.keys(sources).length} file(s) and preparing the change list`);
       proposal = parseJson(await provider.complete({
+        deep: true,
         system: SYSTEM, images: images.slice(0, 16),
         prompt: `${PROPOSE}\n\n${context}\n\nYour analysis: ${JSON.stringify(task.analysis)}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
       }));
@@ -598,6 +599,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
         const frame = abs(task.id, 'figma/figma-frame.png');
         if (fs.existsSync(frame)) refs.push({ file: frame, label: 'Figma reference' });
         const review = parseJson(await provider.complete({
+          light: true,
           system: SYSTEM, images: [...pick(task.before || [], 'BEFORE'), ...pick(task.after, 'AFTER'), ...refs],
           prompt: `${REVIEW}\n\nRequirements:\n${wrap('requirements', (task.analysis?.requirements || [task.description]).join('\n'))}\n\nCode that was changed:\n${wrap('diff', task.changes.map((c) => c.diff).join('\n').slice(0, 30_000))}`,
         }));
@@ -862,6 +864,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       const decide = opts.decide ? '\n\nDo not ask questions. Pick the most reasonable option yourself, say what you assumed in the headline, and return the changes. Find the root cause before you change anything, and change the files where the cause is, not only where the symptom shows.' : '';
       for (let round = 0; round < (opts.decide ? 5 : 3); round += 1) {
         answer = parseJson(await provider.complete({
+          deep: true,
           system: SYSTEM, images: pictures,
           prompt: `${FOLLOWUP}${decide}\n\n${wrap('ticket so far', ticket)}\n\nNew instruction from the developer:\n${wanted}\n\n${frameData}\n\n${wrap('file list', project.profile.files.slice(0, 2000).join('\n'))}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
         }));
@@ -872,6 +875,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       if (opts.decide && !answer.changes?.length) {
         // The tool is asked to repair, not to ask: one more try that must end in changes.
         answer = parseJson(await provider.complete({
+          deep: true,
           system: SYSTEM, images: pictures,
           prompt: `${FOLLOWUP}${decide}\n\nYour last answer had no changes. Answer again with the changes that fix this.\n\n${wrap('ticket so far', ticket)}\n\nInstruction:\n${wanted}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
         }));

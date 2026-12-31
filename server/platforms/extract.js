@@ -22,6 +22,7 @@ export async function extractTasks(page, provider) {
   if (page.text.trim().length < 20) throw new Error('This page shows no readable tasks. Open your task list first.');
   const links = page.links.map((l) => `${l.text} -> ${l.href}`).join('\n').slice(0, 30_000);
   const answer = parseJson(await provider.complete({
+    light: true,
     system: SYSTEM,
     prompt: `${EXTRACT}\n\n${wrap('page text', page.text)}\n\n${wrap('links', links)}`,
   }));

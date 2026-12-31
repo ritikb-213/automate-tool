@@ -1,5 +1,6 @@
 import { checkStorage } from './storage.js';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import express from 'express';
@@ -12,7 +13,7 @@ import { createMailer } from './auth/mailer.js';
 import { createBrowser, typedUrl } from './browser/capture.js';
 import { findBrowser } from './browser/normalWindow.js';
 import { openInVsCode, vsCodeCandidates } from './editor.js';
-import { createProvider, createUserProvider, createAiRouter, MODEL, EFFORT } from './ai/provider.js';
+import { createProvider, createUserProvider, createAiRouter, limit, MODEL, EFFORT } from './ai/provider.js';
 import { geminiProvider } from './ai/gemini.js';
 import { createAsanaApi, ASANA_HOME } from './platforms/asanaApi.js';
 import { dayKey, readOpusToday, safeZone, shownDay } from './platforms/today.js';
@@ -1086,6 +1087,7 @@ export function createApp(config, overrides = {}) {
         throw new Error(`The ticket link asks you to sign in. Log in to ${name} below, then try again.`);
       }
       const answer = parseJson(await provider.complete({
+        light: true,
         system: SYSTEM,
         prompt: `${TICKET}\n\n${wrap('ticket page', page.text.slice(0, 30_000))}`,
         images: [{ file: page.screenshot, label: 'the ticket page' }, ...page.images.map((file, i) => ({ file, label: `screenshot ${i + 1} on the ticket` }))],
@@ -1140,6 +1142,9 @@ export function createApp(config, overrides = {}) {
 
   // Today's tickets: fetched by themselves, for the person's own day, and shown project by project.
   const FRESH_MS = 10 * 60_000;
+  // Each read opens a browser. Only a few run at once, so many people at the same moment wait their turn instead of
+  // filling the memory.
+  const browserTurn = limit(Math.max(1, Number(process.env.BROWSER_JOBS) || 2));
   const RETRY_MS = 2 * 60_000;
   const connectedPlatforms = () => PLATFORMS.filter((p) => platform(p.key).connected);
   const readers = overrides.todayReaders || { opusmaker: (options) => readOpusToday(trackers.opusmaker, { ...options, origin: new URL(platform('opusmaker').url).origin }) };
@@ -1149,7 +1154,7 @@ export function createApp(config, overrides = {}) {
     ctx.todayZone = timeZone;
     if (ctx.todayRun) return ctx.todayRun;
     const date = dayKey(new Date(), timeZone);
-    ctx.todayRun = reqStorage.run(ctx, async () => {
+    ctx.todayRun = reqStorage.run(ctx, () => browserTurn(async () => {
       const projects = new Set();
       const tickets = [];
       const errors = [];
@@ -1180,7 +1185,7 @@ export function createApp(config, overrides = {}) {
       ctx.today = read || !before
         ? { date, at: Date.now(), checked: read > 0, errors, projects: [...projects], tickets }
         : { ...before, at: Date.now(), errors };
-    }).finally(() => { ctx.todayRun = null; });
+    })).finally(() => { ctx.todayRun = null; });
     return ctx.todayRun;
   }
   const staleToday = (ctx, date) => ctx.today?.date !== date || Date.now() - ctx.today.at > (ctx.today.errors.length ? RETRY_MS : FRESH_MS);
@@ -1301,7 +1306,20 @@ export function createApp(config, overrides = {}) {
   });
 
   const dist = path.join(APP_ROOT, 'web', 'dist');
-  app.use(express.static(dist));
+  // The interface's script and styles are sent compressed (about a third of the size) and kept by the browser:
+  // their names change whenever their content does.
+  const packed = new Map();
+  app.get(/^\/assets\/[\w.-]+\.(js|css)$/, (req, res, next) => {
+    const file = path.join(dist, 'assets', path.basename(req.path));
+    if (!packed.has(file)) {
+      if (!fs.existsSync(file)) return next();
+      packed.set(file, zlib.gzipSync(fs.readFileSync(file), { level: 9 }));
+    }
+    res.set({ 'Cache-Control': 'public, max-age=31536000, immutable', Vary: 'Accept-Encoding' });
+    if (!req.acceptsEncodings('gzip')) return next();
+    res.set('Content-Encoding', 'gzip').type(path.extname(file)).send(packed.get(file));
+  });
+  app.use(express.static(dist, { setHeaders: (res, file) => { if (path.dirname(file) === path.join(dist, 'assets')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); } }));
   app.get('/', (req, res) => res.status(503).send('Run "npm run build" first.'));
 
   // Anything not handled above (for example, a request body that is not valid JSON) gets a plain answer.

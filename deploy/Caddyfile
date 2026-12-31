@@ -1,0 +1,11 @@
+# HTTPS (certificate obtained and renewed by itself), compression and browser caching.
+{$DOMAIN} {
+	encode zstd gzip
+	# Built files have a fingerprint in their name, so a browser may keep them for a year.
+	@assets path /assets/*
+	header @assets >Cache-Control "public, max-age=31536000, immutable"
+	request_body {
+		max_size 55MB
+	}
+	reverse_proxy app:10000
+}

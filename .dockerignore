@@ -4,3 +4,5 @@ website
 .env
 *.zip
 debug.log
+
+**/.env

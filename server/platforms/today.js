@@ -41,6 +41,8 @@ async function open(page, url, wanted, emptyText, wait) {
 export function readOpusToday(tracker, { origin, today, timeZone, wait = 30_000 }) {
   return tracker.visit(async (newPage) => {
     const page = await newPage();
+    // Only the words are needed, so pictures, video and fonts are not downloaded: quicker, and much less memory.
+    await page.route('**/*', (route) => (['image', 'media', 'font'].includes(route.request().resourceType()) ? route.abort() : route.continue()));
     const clock = await page.context().newCDPSession(page);
     await clock.send('Emulation.setTimezoneOverride', { timezoneId: timeZone }).catch(() => {});
 

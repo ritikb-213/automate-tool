@@ -26,3 +26,21 @@ test('a model that is out of quota is not tried first again, and a refused think
   await gemini.complete({ system: 's', prompt: 'p' });
   assert.deepEqual(calls, ['gemini-3.8-flash+t', 'gemini-3.6-flash+t', 'gemini-3.6-flash', 'gemini-3.6-flash+t', 'gemini-3.6-flash']);
 });
+
+test('simple reading uses the light model, code changes think harder, a used-up day is not retried', async () => {
+  const calls = [];
+  const gemini = geminiProvider({ geminiApiKey: 'k' }, { fetchImpl: async (url, o) => {
+    const config = JSON.parse(o.body).generationConfig;
+    const model = url.match(/models\/([^:]+)/)[1];
+    calls.push([model, config.thinkingConfig?.thinkingLevel]);
+    assert.equal(config.responseMimeType, 'application/json');
+    if (model === 'gemini-3.8-flash') return new Response(JSON.stringify({ error: { details: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] } }), { status: 429 });
+    return answer();
+  } });
+  await gemini.complete({ system: 's', prompt: 'p', light: true });
+  await gemini.complete({ system: 's', prompt: 'p', deep: true });
+  const later = Date.now;
+  Date.now = () => later() + 10 * 60_000;
+  try { await gemini.complete({ system: 's', prompt: 'p', deep: true }); } finally { Date.now = later; }
+  assert.deepEqual(calls, [['gemini-3.5-flash-lite', 'low'], ['gemini-3.8-flash', 'medium'], ['gemini-3.6-flash', 'medium'], ['gemini-3.6-flash', 'medium']]);
+});

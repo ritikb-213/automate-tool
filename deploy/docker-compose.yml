@@ -1,0 +1,51 @@
+# TaskFixer on your own server (for example an Oracle Cloud Always Free Arm VM).
+# Start or update:  docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+services:
+  app:
+    build: ..
+    restart: unless-stopped
+    init: true                     # cleans up finished browser processes
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "10000"
+      AI_PROVIDER: ${AI_PROVIDER:-api}
+      TRUST_PROXY_HOPS: "1"
+      PUBLIC_URL: https://${DOMAIN:?set DOMAIN in deploy/.env}
+      TASKFIXER_DATA_DIR: /data/state
+      TASKFIXER_BACKUP_DIR: /data/backups
+      TASKFIXER_PROJECTS_DIR: /data/projects
+      BROWSER_JOBS: ${BROWSER_JOBS:-4}
+    volumes:
+      - data:/data                 # sign-ins, projects and backups survive restarts and updates
+    expose: ["10000"]              # reachable only through the HTTPS proxy, never directly
+    shm_size: 1gb
+    mem_limit: ${APP_MEMORY:-9g}   # a runaway job restarts the app instead of freezing the server
+    pids_limit: 2000
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:10000/api/auth/me').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    logging: &logs
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }   # logs cannot fill the disk
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data           # the HTTPS certificate
+      - caddy_config:/config
+    logging: *logs
+volumes:
+  data:
+  caddy_data:
+  caddy_config:
