@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { forget } from '../components/deleteTask.js';
+import { openInEditor } from '../editor.js';
 import { api, useApi } from '../api.js';
 import { Action, Card } from '../components/ui.jsx';
 import AddProject from '../components/AddProject.jsx';
@@ -29,9 +30,8 @@ function Project({ project, reload, hosted }) {
   return (
     <Card title={project.name} actions={(
       <span className="row">
-        {hosted
-          ? <a className="button button--secondary" href={`/api/projects/${project.id}/patch`}>Download changes (.patch)</a>
-          : <Action variant="secondary" onClick={() => api(`/projects/${project.id}/open`, {})}>Open in VS Code</Action>}
+        {hosted && <a className="button button--secondary" href={`/api/projects/${project.id}/patch`}>Download changes (.patch)</a>}
+        <Action variant="secondary" onClick={() => openInEditor(project.id, hosted, { ask: true })}>Open in VS Code</Action>
         <button type="button" className="button button--secondary" onClick={() => setFiles((f) => !f)}>{files ? 'Hide files' : 'Show files'}</button>
         <Action
           variant="secondary" icon={Trash2}

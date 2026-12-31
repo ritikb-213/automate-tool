@@ -5,6 +5,7 @@ import { Action, Card, Field } from './ui.jsx';
 import PlatformLogin from './PlatformLogin.jsx';
 import { StartButton } from './StartFixes.jsx';
 import AddProject from './AddProject.jsx';
+import { openInEditor } from '../editor.js';
 import PlatformTabs from './PlatformTabs.jsx';
 import Screenshots from './Screenshots.jsx';
 
@@ -37,7 +38,7 @@ function Ticket({ ticket, number, many, projects, platforms, update, remove, rel
   const select = (id) => {
     update({ projectId: id });
     // Keeps VS Code on the folder selected here. A failure is shown when fixing starts.
-    if (id) api(`/projects/${id}/open`, {}).catch((e) => window.alert(e.message));
+    if (id) openInEditor(id).catch((e) => window.alert(e.message));
   };
   const copy = async () => {
     setStatus('Reading the ticket…');

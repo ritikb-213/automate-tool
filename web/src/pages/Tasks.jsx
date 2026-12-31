@@ -5,13 +5,14 @@ import { Action, Card, Field, Notice } from '../components/ui.jsx';
 import PlatformLogin from '../components/PlatformLogin.jsx';
 import PlatformTabs from '../components/PlatformTabs.jsx';
 import TaskTable from '../components/TaskTable.jsx';
+import { openInEditor } from '../editor.js';
 
 function ProjectSelect({ projects, value, onChange }) {
   return (
     <select value={value} onChange={(e) => {
       onChange(e.target.value);
       // Keeps VS Code on the folder selected here.
-      if (e.target.value) api(`/projects/${e.target.value}/open`, {}).catch((err) => window.alert(err.message));
+      if (e.target.value) openInEditor(e.target.value).catch((err) => window.alert(err.message));
     }} aria-label="Project">
       <option value="">Choose a project…</option>
       {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

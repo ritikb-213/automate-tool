@@ -3,6 +3,7 @@ import { Check, Globe, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { api, useApi } from '../api.js';
 import SaveToFolder from '../components/SaveToFolder.jsx';
 import { allow } from '../saveToFolder.js';
+import { openInEditor } from '../editor.js';
 import { Action, BUSY, CATEGORY, Card, Notice, Status } from '../components/ui.jsx';
 import BrowserView from '../components/BrowserView.jsx';
 import TicketChat from '../components/TicketChat.jsx';
@@ -148,7 +149,7 @@ export default function Workspace({ id, state, reload: reloadState }) {
           <StartButton task={task} onStart={() => act('autofix', { approved: true })} />
           {!applied && <Action icon={Search} disabled={busy} onClick={() => act('analyze', {})}>Analyze Task</Action>}
           <Action variant="secondary" icon={Globe} disabled={!task.pageUrls.length} onClick={() => api('/browser/open', { url: task.pageUrls[0] })}>Inspect Website</Action>
-          <Action variant="secondary" onClick={() => api(`/projects/${task.projectId}/open`, {})}>Open in VS Code</Action>
+          <Action variant="secondary" onClick={() => openInEditor(task.projectId, state?.hosted, { ask: true })}>Open in VS Code</Action>
           <Action variant="secondary" disabled={!task.plan && !applied} onClick={async () => setPanel('fix')}>View Proposed Fix</Action>
           {applied && <Action variant="secondary" icon={RotateCcw} disabled={busy} confirm="Undo this task’s changes and put the original files back?" onClick={() => act('restore', { approved: true })}>Undo changes</Action>}
           <Action variant="secondary" onClick={async () => setReport(true)}>View Report</Action>

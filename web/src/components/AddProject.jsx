@@ -3,6 +3,7 @@ import { FolderPlus } from 'lucide-react';
 import { api, useApi } from '../api.js';
 import { Action, Field } from './ui.jsx';
 import { filesIn, remember } from '../saveToFolder.js';
+import { editorLink, keepFolderPath } from '../editor.js';
 
 /** The folder is chosen in the computer's own folder window; there is no path to type. */
 export default function AddProject({ onAdded }) {
@@ -104,6 +105,7 @@ const toBase64 = async (file) => {
 /** Website: the folder is chosen in this computer's own file window and copied to your private space on the server. */
 function UploadFolder({ onAdded }) {
   const input = useRef(null);
+  const [where, setWhere] = useState('');
   const [phase, setPhase] = useState('idle'); // idle | uploading | ready
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -187,6 +189,9 @@ function UploadFolder({ onAdded }) {
           <Field label="Website address" hint="The live page this project builds, used for screenshots.">
             <input value={devUrl} onChange={(e) => setDevUrl(e.target.value)} placeholder="https://example.com" />
           </Field>
+          <Field label="Folder path (to open VS Code)" hint="Optional. In File Explorer, open the folder, click the address bar and copy it. A web page cannot read this by itself.">
+            <input value={where} onChange={(e) => setWhere(e.target.value)} placeholder="E:\Projects\my-site" />
+          </Field>
           <label className="check"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> I allow task text, screenshots and relevant code from this project to be sent to the AI engine. Password and key files are never sent.</label>
           <div className="row">
             <Action disabled={!consent || busy} onClick={async () => {
@@ -196,7 +201,8 @@ function UploadFolder({ onAdded }) {
                 if (site && !/^https?:\/\//i.test(site)) site = `https://${site}`;
                 const project = await api(`/projects/upload/${up.id}/finish`, { name, folderName: up.folderName, devUrl: site, aiConsent: consent });
                 if (handle.current) await remember(project.id, { folder: handle.current, saved: {} });
-                setUp(null); setPhase('idle'); setConsent(false); setDevUrl('');
+                if (where.trim()) { keepFolderPath(project.id, where.trim()); window.location.assign(editorLink(where)); }
+                setUp(null); setPhase('idle'); setConsent(false); setDevUrl(''); setWhere('');
                 await onAdded?.(project);
               } catch (err) { setError(err.message); setUp(null); setPhase('idle'); } finally { setBusy(false); }
             }}>{busy ? 'Adding…' : 'Add project'}</Action>

@@ -56,8 +56,12 @@ const OPEN = (task) => !['completed', 'reverted'].includes(task.status) && !task
 
 class Conflict extends Error { }
 
+// Online, the server cannot open a page that only runs on the person's computer.
+const LOCAL_PAGE = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/?#]|$)/i;
+
 export function createPipeline({ config, store, browser, provider, requireClaude = async () => { }, openEditor = async () => { }, autonomous = () => false }) {
   const busy = new Set();
+  const outOfReach = (task) => !!config.hosted && task.pageUrls.length > 0 && task.pageUrls.every((u) => LOCAL_PAGE.test(u));
   const autoRunning = new Set();
   const slot = limit(MAX_TICKETS);
   let active = 0;
@@ -334,7 +338,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
 
     // The website is photographed while the ticket is being read.
     const capturedAt = Date.now();
-    const currentJob = task.pageUrls.length
+    const currentJob = task.pageUrls.length && !outOfReach(task)
       ? browser.capture(task.pageUrls, path.join(artifacts(task.id), 'current'), 'current', task.selector).catch((err) => [{ url: task.pageUrls[0], viewport: 'desktop', file: null, consoleErrors: [], error: err.message.split('\n')[0] }])
       : Promise.resolve([]);
     step('ticket');
@@ -461,7 +465,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
   }
 
   async function takeBefore(task) {
-    if (task.before?.length || !task.pageUrls.length) return; // The first "Before" stays the original look.
+    if (task.before?.length || !task.pageUrls.length || outOfReach(task)) return; // The first "Before" stays the original look.
     const seen = task.currentShots;
     // Reused only when no ticket has written to this project since they were taken.
     if (!sectionOf(task) && seen?.shots.length && seen.shots.every((s) => s.file && !s.error) && (lastWrite.get(task.projectId) || 0) < seen.at && Date.now() - seen.at < 15 * 60_000) {
@@ -565,7 +569,9 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     task.review = null;
     mark('tests', 'running');
     const root = assertProjectRoot(project.folder, config.dataDir, config.backupDir);
-    const names = listScripts(root).filter((s) => !s.blocked).map((s) => s.name);
+    // The online copy of a project has no installed packages, so its scripts cannot run there; "not found" would mean nothing.
+    const noPackages = !!config.hosted && fs.existsSync(path.join(root, 'package.json')) && !fs.existsSync(path.join(root, 'node_modules'));
+    const names = noPackages ? [] : listScripts(root).filter((s) => !s.blocked).map((s) => s.name);
     const results = await withProject(project.id, async () => {
       task.fileChecks = checkFiles(task, project, root);
       return runChecks(task, root, names);
@@ -573,7 +579,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     task.commandChecks = asChecks(results);
     let checks = [...task.fileChecks, ...task.commandChecks];
     const broken = checks.filter((c) => c.status === 'fail').length;
-    mark('tests', broken ? 'failed' : 'done', names.length ? `${results.filter((r) => r.ok).length}/${names.length} project script(s) passed` : 'Code checks only (this project has no test or build script)');
+    mark('tests', broken ? 'failed' : 'done', names.length ? `${results.filter((r) => r.ok).length}/${names.length} project script(s) passed` : noPackages ? 'Code checks only. Run the build on your computer.' : 'Code checks only (this project has no test or build script)');
     mark('verify', 'running');
     const sizes = ['desktop', 'tablet', 'mobile'];
     const skip = (keys, why) => keys.forEach((key) => mark(key, 'skipped', why));
@@ -583,6 +589,14 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       task.validation = checks;
       mark('verify', 'failed', 'No website address');
       skip([...sizes, 'ui'], 'No website address');
+      return conclude(task, mark);
+    }
+    if (outOfReach(task)) {
+      const why = 'The page runs on your computer, so look at it in the panel';
+      task.after = [];
+      task.validation = checks;
+      skip(['verify', ...sizes, 'ui'], why);
+      if (!broken) task.review = { met: [], notMet: [], regressions: [], unconfirmed: [why], notes: '', manual: true };
       return conclude(task, mark);
     }
     const before = (task.before || []).map((s) => ({ ...s, file: s.file && abs(task.id, s.file) }));
@@ -697,7 +711,8 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     task.diagnosis = task.validation.some((c) => c.status === 'fail') ? diagnoseTask(task) : [];
     // A symptom that a diagnosis explains is not listed a second time.
     const explained = (c) => task.diagnosis.length && (['Page error', 'Console'].includes(c.name) || coveredBy(task, c));
-    recordProblems(task);
+    if (review?.manual) task.problemLog = [];
+    else recordProblems(task);
     task.issues = [
       ...task.diagnosis.map((f) => `${f.title}. ${f.cause}`),
       ...task.validation.filter((c) => c.status === 'fail' && !explained(c)).map((c) => `${c.name} (${c.file}): ${c.detail || 'failed'}`),
@@ -709,6 +724,10 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       task.status = 'verification_failed';
       task.error = `${task.issues.length} problem(s) found. See the list below.`;
       log(task, task.diagnosis.length ? `Verification failed. Cause found: ${task.diagnosis.map((f) => f.title).join('; ')}` : 'Verification failed. Press Fix these problems, or fix them yourself and verify again.');
+    } else if (review.manual) {
+      task.status = 'fixed';
+      task.error = null;
+      log(task, 'The change is in your files. Check the page in the panel, then press Mark Completed.');
     } else if (review.unconfirmed.length) {
       task.status = 'verification_passed';
       task.error = null;
@@ -723,7 +742,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       task.completedAt = new Date().toISOString();
       log(task, 'Verification passed on desktop, tablet and mobile. Ticket completed.');
     }
-    mark('status', 'done', { completed: 'Resolved', verification_passed: 'Verification Passed', verification_failed: 'Verification Failed' }[task.status]);
+    mark('status', 'done', { completed: 'Resolved', fixed: 'Check your page', verification_passed: 'Verification Passed', verification_failed: 'Verification Failed' }[task.status]);
     summarize(task);
     remember(task, 'verify', task.issues.length ? `Failed: ${task.issues.join(' | ')}` : 'Passed', []);
   }
