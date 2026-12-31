@@ -20,13 +20,13 @@ export function isStateFile(rel) {
 }
 
 function keyFrom(secret) { return crypto.scryptSync(String(secret), 'taskfixer-state-v1', 32); }
-function seal(key, buffer) {
+export function seal(key, buffer) {
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv('aes-256-gcm', key, iv);
   const body = Buffer.concat([c.update(buffer), c.final()]);
   return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64');
 }
-function open(key, text) {
+export function open(key, text) {
   const raw = Buffer.from(text, 'base64');
   const d = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
   d.setAuthTag(raw.subarray(12, 28));
@@ -44,6 +44,17 @@ function walk(dir, base = dir, out = []) {
     }
   }
   return out;
+}
+
+/** The newest complete copy of each saved project; a half-written one is ignored. */
+function newest(rows) {
+  const best = new Map();
+  for (const r of rows) {
+    if (Number(r.n) !== Number(r.parts)) continue;
+    const row = { name: r.name, gen: Number(r.gen), parts: Number(r.parts) };
+    if (!best.has(row.name) || best.get(row.name).gen < row.gen) best.set(row.name, row);
+  }
+  return [...best.values()];
 }
 
 /** The two kinds of database differ only in how they connect and spell four statements. */
@@ -69,6 +80,11 @@ function openDatabase(url, pool) {
       upsert: (rel, data) => db.query('INSERT INTO taskfixer_state (path, data, updated) VALUES (?, ?, CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE data = VALUES(data), updated = CURRENT_TIMESTAMP', [rel, data]),
       remove: (rel) => db.query('DELETE FROM taskfixer_state WHERE path = ?', [rel]),
       count: async () => (await db.query('SELECT COUNT(*) AS n FROM taskfixer_state'))[0][0].n,
+      ensureFiles: () => db.query('CREATE TABLE IF NOT EXISTS taskfixer_files (name VARCHAR(200) NOT NULL, gen BIGINT NOT NULL, part INT NOT NULL, parts INT NOT NULL, data MEDIUMTEXT NOT NULL, PRIMARY KEY (name, gen, part)) CHARACTER SET utf8mb4'),
+      fileList: async () => newest((await db.query('SELECT name, gen, parts, COUNT(*) AS n FROM taskfixer_files GROUP BY name, gen, parts'))[0]),
+      getPart: async (name, gen, part) => (await db.query('SELECT data FROM taskfixer_files WHERE name = ? AND gen = ? AND part = ?', [name, gen, part]))[0][0].data,
+      putPart: (name, gen, part, parts, data) => db.query('INSERT INTO taskfixer_files (name, gen, part, parts, data) VALUES (?, ?, ?, ?, ?)', [name, gen, part, parts, data]),
+      dropFiles: (name, keep) => db.query('DELETE FROM taskfixer_files WHERE name = ? AND gen <> ?', [name, keep]),
     };
   }
   const local = /@(localhost|127\.0\.0\.1)(:|\/|$)/.test(url || '') || /sslmode=disable/.test(url || '');
@@ -84,6 +100,11 @@ function openDatabase(url, pool) {
     upsert: (rel, data) => db.query('INSERT INTO taskfixer_state (path, data, updated) VALUES ($1, $2, now()) ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated = now()', [rel, data]),
     remove: (rel) => db.query('DELETE FROM taskfixer_state WHERE path = $1', [rel]),
     count: async () => Number((await db.query('SELECT COUNT(*) AS n FROM taskfixer_state')).rows[0].n),
+    ensureFiles: () => db.query('CREATE TABLE IF NOT EXISTS taskfixer_files (name TEXT, gen BIGINT, part INT, parts INT, data TEXT)'),
+    fileList: async () => newest((await db.query('SELECT name, gen, parts, COUNT(*) AS n FROM taskfixer_files GROUP BY name, gen, parts')).rows),
+    getPart: async (name, gen, part) => (await db.query('SELECT data FROM taskfixer_files WHERE name = $1 AND gen = $2 AND part = $3', [name, gen, part])).rows[0].data,
+    putPart: (name, gen, part, parts, data) => db.query('INSERT INTO taskfixer_files (name, gen, part, parts, data) VALUES ($1, $2, $3, $4, $5)', [name, gen, part, parts, data]),
+    dropFiles: (name, keep) => db.query('DELETE FROM taskfixer_files WHERE name = $1 AND gen <> $2', [name, keep]),
   };
 }
 
@@ -145,6 +166,8 @@ export function createPersistence({ url, dataDir, secret, pool, log = console })
   return {
     restore,
     flush,
+    db,
+    key,
     count: () => db.count(),
     kind: db.kind,
     start(every = 4000) {

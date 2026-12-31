@@ -3,22 +3,33 @@ import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 import { checkStorage } from './storage.js';
 import { createPersistence } from './persist.js';
+import { createProjectPersistence } from './persistProjects.js';
 
 const config = loadConfig();
 let persistence = null;
+let projects = null;
 if (config.hosted && config.databaseUrl) {
   persistence = createPersistence({ url: config.databaseUrl, dataDir: config.dataDir, secret: config.dataEncryptionKey });
   try {
     const { restored, total } = await persistence.restore();
     console.log(`Database: restored ${restored} of ${total} saved state files. Accounts and sign-ins are kept there.`);
     persistence.start();
+    try {
+      projects = createProjectPersistence({ db: persistence.db, key: persistence.key, projectsDir: config.projectsDir });
+      const found = await projects.restore();
+      console.log(`Database: restored ${found.restored} project folder(s).`);
+      setInterval(projects.flush, 15_000).unref();
+    } catch (err) {
+      console.error(`Database: project folders are not being saved (${err.message.split('\n')[0]}).`);
+      projects = null;
+    }
   } catch (err) {
     console.error(`Database: could not reach DATABASE_URL (${err.message.split('\n')[0]}). Continuing without it; data will be lost on restart.`);
     persistence = null;
   }
 }
 const { app } = createApp(config, persistence ? { externalStorage: true } : {});
-for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { (persistence ? persistence.stop() : Promise.resolve()).finally(() => process.exit(0)); });
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { Promise.resolve(projects?.flush()).then(() => persistence?.stop()).finally(() => process.exit(0)); });
 const url = `http://127.0.0.1:${config.port}`;
 
 const host = process.env.HOST || '127.0.0.1';

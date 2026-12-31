@@ -3,6 +3,8 @@ import path from 'node:path';
 import { taskKey } from './extract.js';
 
 const BASE = 'https://app.asana.com/api/1.0';
+const AUTHORIZE_URL = 'https://app.asana.com/-/oauth_authorize';
+const TOKEN_URL = 'https://app.asana.com/-/oauth_token';
 export const ASANA_HOME = 'https://app.asana.com/';
 const IMAGE = /\.(png|jpe?g|gif|webp)(\?|$)/i;
 const MAX_IMAGES = 8;
@@ -22,9 +24,28 @@ export const taskGid = (url) => {
  * depend on Google's or Asana's login pages accepting a server's browser. The token is stored only in the person's own
  * data folder (with their other sign-ins) and is never sent to the page or written to a log.
  */
-export function createAsanaApi(dataDir, { fetchImpl = fetch } = {}) {
+export function createAsanaApi(dataDir, { fetchImpl = fetch, clientId = '', clientSecret = '' } = {}) {
   const file = path.join(dataDir, 'asana-token.json');
-  const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')).token || ''; } catch { return ''; } };
+  const saved = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
+  const write = (value) => { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 }); };
+  const has = () => !!(saved().token || saved().refresh);
+  const badToken = () => Object.assign(new Error('Asana no longer accepts this connection. Connect Asana again.'), { code: 'bad_token' });
+  /** Asana's token address, used to finish "Connect Asana" and to renew the hourly access token. */
+  const exchange = async (params) => {
+    const res = await fetchImpl(TOKEN_URL, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout(30_000), body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...params }) });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 400 || res.status === 401) throw badToken();
+    if (!res.ok || !body.access_token) throw new Error(`Asana ${res.status}: ${body.error_description || 'sign-in failed'}`);
+    return body;
+  };
+  const read = async () => {
+    const s = saved();
+    if (!s.refresh) return s.token || '';
+    if (s.access && s.expires > Date.now() + 60_000) return s.access;
+    const t = await exchange({ grant_type: 'refresh_token', refresh_token: s.refresh });
+    write({ refresh: t.refresh_token || s.refresh, access: t.access_token, expires: Date.now() + (Number(t.expires_in) || 3600) * 1000 });
+    return t.access_token;
+  };
   const call = async (token, route, { signal } = {}) => {
     const res = await fetchImpl(`${BASE}${route}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: signal || AbortSignal.timeout(30_000) });
     const body = await res.json().catch(() => ({}));
@@ -35,26 +56,34 @@ export function createAsanaApi(dataDir, { fetchImpl = fetch } = {}) {
   const me = async (token) => (await call(token, '/users/me?opt_fields=name,email,workspaces.name')).data;
 
   return {
-    hasToken: () => !!read(),
+    hasToken: has,
+    oauthReady: !!(clientId && clientSecret),
+    /** Where the person approves TaskFixer on Asana's own site. */
+    authorizeUrl({ redirectUri, state, challenge }) {
+      return `${AUTHORIZE_URL}?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', state, code_challenge: challenge, code_challenge_method: 'S256' })}`;
+    },
+    async finishOAuth({ code, redirectUri, verifier }) {
+      const t = await exchange({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier });
+      write({ refresh: t.refresh_token, access: t.access_token, expires: Date.now() + (Number(t.expires_in) || 3600) * 1000 });
+      return { name: t.data?.name || '', email: t.data?.email || '' };
+    },
     /** Checks the token with Asana first; it is saved only if Asana accepts it. */
     async connect(token) {
       const clean = String(token || '').trim();
       if (!/^[\w.\-\/]{10,200}$/.test(clean)) throw new Error('That does not look like an Asana personal access token.');
       const user = await me(clean);
-      fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ token: clean }), { mode: 0o600 });
+      write({ token: clean });
       return { name: user.name, email: user.email };
     },
     remove() { fs.rmSync(file, { force: true }); },
     /** For the sign-in check: signed in means Asana accepts the saved token. */
     async check() {
-      const token = read();
-      if (!token) return { ok: false };
-      try { const u = await me(token); return { ok: true, name: u.name, email: u.email }; } catch (err) { if (err.code === 'bad_token') return { ok: false }; throw err; }
+      if (!has()) return { ok: false };
+      try { const token = await read(); const u = await me(token); return { ok: true, name: u.name, email: u.email }; } catch (err) { if (err.code === 'bad_token') return { ok: false }; throw err; }
     },
     /** Open tasks assigned to the person, in the same shape as tasks read from a page. */
     async listTasks() {
-      const token = read();
+      const token = await read();
       const user = await me(token);
       const items = [];
       for (const ws of (user.workspaces || []).slice(0, 5)) {
@@ -69,7 +98,7 @@ export function createAsanaApi(dataDir, { fetchImpl = fetch } = {}) {
     },
     /** One task as a readable page: details, comments and its picture attachments (downloaded for the AI to read). */
     async readTask(url, outDir) {
-      const token = read();
+      const token = await read();
       const gid = taskGid(url);
       if (!gid) throw new Error('That address does not contain an Asana task number.');
       const { data: t } = await call(token, `/tasks/${gid}?opt_fields=name,notes,created_at,completed,permalink_url,due_on,assignee.name,projects.name,memberships.section.name,tags.name,parent.name,custom_fields.name,custom_fields.display_value`);

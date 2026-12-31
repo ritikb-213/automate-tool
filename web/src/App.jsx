@@ -7,6 +7,7 @@ import Account from './pages/Account.jsx';
 import SignIns from './pages/SignIns.jsx';
 import ClaudeButton from './components/ClaudeButton.jsx';
 import Today from './pages/Today.jsx';
+import PlatformSignIn from './pages/PlatformSignIn.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Projects from './pages/Projects.jsx';
 import Tasks from './pages/Tasks.jsx';
@@ -48,8 +49,13 @@ export default function App() {
   return <MainApp auth={auth} refreshProfile={loadMe} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-taskfixer': '1' } }); window.location.hash = ''; setAuth((a) => ({ ...a, user: null })); loadMe(); }} />;
 }
 
-function MainApp({ auth, onLogout, refreshProfile }) {
+function MainApp(props) {
   const [page, id] = useRoute();
+  // A platform's login tab shows that login page and nothing else.
+  return page === 'signin' && id ? <PlatformSignIn platformKey={id} /> : <Screens {...props} page={page} id={id} />;
+}
+
+function Screens({ auth, onLogout, refreshProfile, page, id }) {
   const pageLabel = [...NAV, ACCOUNT_NAV].find(([path]) => path === page)?.[1] || 'Today';
   const [theme, setTheme] = useState(() => window.localStorage.getItem('taskfixer-theme') === 'dark' ? 'dark' : 'light');
   // While a sign-in is under way the state is refreshed every second, so it shows as soon as it changes.

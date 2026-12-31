@@ -6,7 +6,7 @@ const SIZES = [['desktop', Monitor], ['tablet', Tablet], ['mobile', Smartphone]]
 const SPECIAL = ['Enter', 'Backspace', 'Tab', 'Delete', 'Escape', 'Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 
 /** A website shown inside the app. You see pictures of a private browser; your clicks and typing are passed to it. */
-export default function BrowserView({ home, space = 'site' }) {
+export default function BrowserView({ home, space = 'site', bare = false }) {
   const [info, setInfo] = useState({ open: false, url: '', size: 'desktop', width: 1280, height: 800 });
   const [frame, setFrame] = useState(null);
   const [address, setAddress] = useState('');
@@ -79,7 +79,7 @@ export default function BrowserView({ home, space = 'site' }) {
 
   return (
     <div className="browser">
-      <form className="browser__bar" onSubmit={(e) => { e.preventDefault(); setEditing(false); run('/browser/open', { url: address }); }}>
+      {!bare && <form className="browser__bar" onSubmit={(e) => { e.preventDefault(); setEditing(false); run('/browser/open', { url: address }); }}>
         <button type="button" className="icon-button" aria-label="Back" onClick={() => run('/browser/navigate', { action: 'back' })} disabled={!info.open}><ArrowLeft size={16} /></button>
         <button type="button" className="icon-button" aria-label="Forward" onClick={() => run('/browser/navigate', { action: 'forward' })} disabled={!info.open}><ArrowRight size={16} /></button>
         <button type="button" className="icon-button" aria-label="Reload" onClick={() => run('/browser/navigate', { action: 'reload' })} disabled={!info.open}><RotateCw size={15} /></button>
@@ -90,7 +90,7 @@ export default function BrowserView({ home, space = 'site' }) {
             <button key={name} type="button" className={`icon-button${info.size === name ? ' icon-button--active' : ''}`} aria-label={`${name} screen`} title={`${name} screen`} onClick={() => run('/browser/size', { size: name })}><Icon size={16} /></button>
           ))}
         </span>
-      </form>
+      </form>}
       {error && <div className="notice notice--danger">{error}</div>}
       <div ref={screen} className={`browser__screen browser__screen--${info.size}`} tabIndex={0} role="application" aria-label="Website screen" onKeyDown={keyDown} onPaste={(e) => { e.preventDefault(); input({ type: 'text', text: e.clipboardData.getData('text') }); }}>
         {frame ? (

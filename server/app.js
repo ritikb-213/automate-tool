@@ -1,6 +1,7 @@
 import { checkStorage } from './storage.js';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import express from 'express';
@@ -125,8 +126,8 @@ export function createApp(config, overrides = {}) {
     const uSettings = createSettings(dataDir);
     const uBrowser = createBrowser(dataDir);
     const uTrackers = Object.fromEntries(PLATFORMS.map((p) => [p.key, createBrowser(dataDir, allowRemote ? { profileName: `platform-${p.key}`, remoteSignIn: true } : { profileName: `platform-${p.key}`, signIn: signInBrowser })]));
-    // Asana can be connected with the person's own access token (official API) instead of a browser sign-in.
-    const asanaApi = createAsanaApi(dataDir, { fetchImpl: overrides.asanaFetch });
+    // Asana can be connected on Asana's own site (OAuth, official API) instead of a browser sign-in.
+    const asanaApi = createAsanaApi(dataDir, { fetchImpl: overrides.asanaFetch, clientId: config.asanaClientId, clientSecret: config.asanaClientSecret });
     const asanaBrowser = uTrackers.asana;
     uTrackers.asana = {
       ...asanaBrowser,
@@ -460,7 +461,7 @@ export function createApp(config, overrides = {}) {
       platforms: PLATFORMS.map((p) => {
         const saved = platform(p.key);
         const { signingIn, phase, error } = signIns[p.key];
-        return { ...saved, hosted, viaToken: !!trackers[p.key].api?.hasToken(), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
+        return { ...saved, hosted, viaToken: !!trackers[p.key].api?.hasToken(), oauth: !!(config.publicUrl && trackers[p.key].api?.oauthReady), signingIn, error, status: phase || (saved.connected ? 'connected' : saved.expired ? 'expired' : error ? 'failed' : 'not_connected') };
       }),
       model: { name: MODEL, effort: EFFORT, ignored: config.aiModel !== MODEL ? config.aiModel : '' },
       platformsReady: !missingPlatforms().length, missingPlatforms: missingPlatforms(),
@@ -654,6 +655,33 @@ export function createApp(config, overrides = {}) {
       throw err;
     }
   }));
+  // "Connect Asana": the person signs in and approves on Asana's own site, in their own browser, and Asana sends them back here.
+  const pendingAsana = new Map();
+  const asanaRedirect = () => `${config.publicUrl}/api/platforms/asana/oauth/callback`;
+  app.get('/api/platforms/asana/oauth/start', (req, res) => {
+    if (!config.publicUrl || !trackers.asana.api.oauthReady) return res.redirect('/#/signin/asana');
+    for (const [k, v] of pendingAsana) if (v.expires < Date.now()) pendingAsana.delete(k);
+    const state = crypto.randomBytes(24).toString('base64url');
+    const verifier = crypto.randomBytes(48).toString('base64url');
+    pendingAsana.set(state, { verifier, user: req.user?.id || 'local', expires: Date.now() + 10 * 60_000 });
+    return res.redirect(trackers.asana.api.authorizeUrl({ redirectUri: asanaRedirect(), state, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') }));
+  });
+  app.get('/api/platforms/asana/oauth/callback', async (req, res) => {
+    const pending = pendingAsana.get(String(req.query.state || ''));
+    pendingAsana.delete(String(req.query.state || ''));
+    try {
+      // The answer counts only for the account that started it.
+      if (!pending || pending.expires < Date.now() || pending.user !== (req.user?.id || 'local')) throw new Error('This Asana connection expired. Try again.');
+      if (req.query.error || !req.query.code) throw new Error('Asana was not connected. Press Connect and choose Allow.');
+      await trackers.asana.api.finishOAuth({ code: String(req.query.code), redirectUri: asanaRedirect(), verifier: pending.verifier });
+      savePlatform('asana', { url: ASANA_HOME, connected: true, expired: false });
+      signIns.asana.error = '';
+    } catch (err) {
+      console.log(`[auth:asana] connect failed: ${redact(err.message).split('\n')[0]}`);
+      signIns.asana.error = redact(err.message).split('\n')[0];
+    }
+    return res.redirect('/#/signin/asana');
+  });
   // Asana through the person's own access token: checked with Asana before it is saved, never returned to the page.
   app.post('/api/platforms/asana/token', handle(async (req) => {
     const info = await trackers.asana.api.connect(req.body.token);
@@ -1030,7 +1058,13 @@ export function createApp(config, overrides = {}) {
   }));
   app.post('/api/tasks/:id/delete', handle((req) => { approved(req); pipeline.remove(req.params.id); }));
   // Removes a project from the tool with all of its tickets. The project folder itself is never touched.
-  app.post('/api/projects/:id/delete', handle((req) => { approved(req); pipeline.removeProject(mustGet('projects', req.params.id).id); }));
+  app.post('/api/projects/:id/delete', handle((req) => {
+    approved(req);
+    const project = mustGet('projects', req.params.id);
+    pipeline.removeProject(project.id);
+    // On a server the folder is only TaskFixer's own copy, so it goes too (and leaves the database with it).
+    if (hosted && isInside(userProjects(req), path.resolve(project.folder))) fs.rmSync(project.folder, { recursive: true, force: true });
+  }));
   app.post('/api/tasks/:id/complete', handle((req) => { approved(req); pipeline.complete(req.params.id); }));
   app.post('/api/tasks/:id/restore', start((req) => { approved(req); return pipeline.restore(req.params.id, req.body); }));
   app.post('/api/tasks/:id/command', start((req) => { approved(req); return pipeline.runCommand(req.params.id, req.body.name); }));

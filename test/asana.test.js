@@ -98,3 +98,28 @@ test('app: an Asana access token connects Asana without a browser sign-in and li
     assert.equal(after.json.platforms.find((p) => p.key === 'asana').connected, false);
   } finally { await t.stop(); }
 });
+
+test('Connect Asana: code is exchanged, the short token is renewed, and only refresh data is kept on this side', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-oauth-'));
+  const sent = [];
+  const fetchImpl = async (url, options = {}) => {
+    if (String(url).endsWith('/-/oauth_token')) {
+      const body = Object.fromEntries(options.body);
+      sent.push(body.grant_type);
+      return new Response(JSON.stringify({ access_token: `a${sent.length}`, refresh_token: 'r1', expires_in: body.grant_type === 'authorization_code' ? 1 : 3600, data: { name: 'Kim' } }));
+    }
+    sent.push(options.headers.authorization);
+    return new Response(JSON.stringify({ data: { name: 'Kim', email: 'k@x.com', workspaces: [] } }));
+  };
+  const api = createAsanaApi(dir, { fetchImpl, clientId: 'id', clientSecret: 'sec' });
+  assert.ok(api.oauthReady && !api.hasToken());
+  const link = new URL(api.authorizeUrl({ redirectUri: 'https://t.example/cb', state: 's', challenge: 'c' }));
+  assert.equal(link.origin, 'https://app.asana.com');
+  assert.ok(!link.search.includes('sec'));
+  await api.finishOAuth({ code: 'code', redirectUri: 'https://t.example/cb', verifier: 'v' });
+  assert.equal((await api.check()).ok, true);
+  assert.equal((await api.check()).ok, true);
+  assert.deepEqual(sent, ['authorization_code', 'refresh_token', 'Bearer a2', 'Bearer a2']);
+  api.remove();
+  assert.equal(api.hasToken(), false);
+});
