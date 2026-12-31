@@ -22,6 +22,7 @@ import { checkCommand, runChecked } from '../safety/terminal.js';
 const list = (v) => (Array.isArray(v) ? v.filter(Boolean).map(String) : []);
 const MAX_ATTACHMENT = 4_500_000;
 const MAX_SOURCE = 350_000;
+const SMALL_PROJECT = 120_000;
 
 const CATEGORIES = ['design', 'development', 'content', 'other'];
 const VERDICTS = ['verified', 'not_reproduced', 'cannot_verify'];
@@ -215,6 +216,18 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     return sources;
   }
 
+  /** A small project is sent whole the first time, so the AI never has to ask for more files and start over. */
+  function readSmallProject(project, sources) {
+    const code = project.profile.files.filter((f) => /\.(html?|s?css|less|jsx?|tsx?|mjs|vue|svelte|php|twig|liquid|py|rb)$/i.test(f) && !/(\.min\.|(^|\/)(dist|build|vendor|node_modules)\/)/i.test(f) && !isSecretPath(f));
+    if (code.length > 60) return;
+    let size = 0;
+    for (const f of code) {
+      try { size += fs.statSync(resolveInside(project.folder, f)).size; } catch { return; }
+      if (size > SMALL_PROJECT) return;
+    }
+    for (let i = 0; i < code.length; i += 25) readSources(project, code.slice(i, i + 25), sources);
+  }
+
   /** Tells every ticket which other unfinished tickets of the project touch the same files. */
   function noteOverlaps(task) {
     const mine = new Set(touchedPaths(task));
@@ -374,11 +387,11 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       linked.filter((s) => s.file && s.viewport === 'desktop').forEach((s) => images.push({ file: s.file, label: `page linked from the task: ${s.url}` }));
     }
     const sources = readSources(project, understood.filesToRead, {});
+    readSmallProject(project, sources);
     let proposal;
     for (let round = 0; round < 3; round += 1) {
       log(task, `Reading ${Object.keys(sources).length} file(s) and preparing the change list`);
       proposal = parseJson(await provider.complete({
-        deep: true,
         system: SYSTEM, images: images.slice(0, 16),
         prompt: `${PROPOSE}\n\n${context}\n\nYour analysis: ${JSON.stringify(task.analysis)}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
       }));
@@ -864,7 +877,6 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       const decide = opts.decide ? '\n\nDo not ask questions. Pick the most reasonable option yourself, say what you assumed in the headline, and return the changes. Find the root cause before you change anything, and change the files where the cause is, not only where the symptom shows.' : '';
       for (let round = 0; round < (opts.decide ? 5 : 3); round += 1) {
         answer = parseJson(await provider.complete({
-          deep: true,
           system: SYSTEM, images: pictures,
           prompt: `${FOLLOWUP}${decide}\n\n${wrap('ticket so far', ticket)}\n\nNew instruction from the developer:\n${wanted}\n\n${frameData}\n\n${wrap('file list', project.profile.files.slice(0, 2000).join('\n'))}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
         }));
@@ -875,7 +887,6 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       if (opts.decide && !answer.changes?.length) {
         // The tool is asked to repair, not to ask: one more try that must end in changes.
         answer = parseJson(await provider.complete({
-          deep: true,
           system: SYSTEM, images: pictures,
           prompt: `${FOLLOWUP}${decide}\n\nYour last answer had no changes. Answer again with the changes that fix this.\n\n${wrap('ticket so far', ticket)}\n\nInstruction:\n${wanted}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
         }));

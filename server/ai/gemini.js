@@ -31,18 +31,17 @@ export function geminiProvider(config, { fetchImpl = fetch } = {}) {
     models,
     configured: () => !!key(),
     status: async () => ({ installed: true, signedIn: !!key(), method: key() ? 'Gemini API key' : '', model: models[0] }),
-    async complete({ system, prompt, images = [], quick = false, light = false, deep = false }) {
+    async complete({ system, prompt, images = [], quick = false, light = false }) {
       if (!key()) throw new Error('Gemini is not set up: add GEMINI_API_KEY (a free key from Google AI Studio) in the server\'s environment variables.');
       const parts = images.flatMap((img) => [
         { text: img.label },
         { inlineData: { mimeType: MIME[path.extname(img.file).toLowerCase()] || 'image/png', data: fs.readFileSync(img.file).toString('base64') } },
       ]);
       parts.push({ text: prompt });
-      // Long thinking is most of the waiting. Chat uses the least, simple reading a little, and writing the code change
-      // (deep) more, so the fix is right the first time.
+      // Long thinking is most of the waiting, so chat uses the least and everything else a little.
       const bodyFor = (model, think) => JSON.stringify({
         systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }],
-        generationConfig: { maxOutputTokens: 32768, temperature: 0.2, responseMimeType: 'application/json', ...(think && /^gemini-3/.test(model) ? { thinkingConfig: { thinkingLevel: quick && /lite/.test(model) ? 'minimal' : deep ? 'medium' : 'low' } } : {}) },
+        generationConfig: { maxOutputTokens: 32768, temperature: 0.2, responseMimeType: 'application/json', ...(think && /^gemini-3/.test(model) ? { thinkingConfig: { thinkingLevel: quick && /lite/.test(model) ? 'minimal' : 'low' } } : {}) },
       });
       // The free daily allowance of the strongest models is very small, so simple work goes to the light model first.
       const wanted = (quick || light) && !config.geminiModel ? [QUICK_MODEL, ...models.filter((m) => m !== QUICK_MODEL)] : models;
@@ -51,7 +50,7 @@ export function geminiProvider(config, { fetchImpl = fetch } = {}) {
       let lastError;
       for (const model of order) {
         const send = async (think) => {
-          const res = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key() }, body: bodyFor(model, think), signal: AbortSignal.timeout(quick || light ? 60_000 : 180_000) });
+          const res = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key() }, body: bodyFor(model, think), signal: AbortSignal.timeout(quick || light ? 60_000 : 120_000) });
           return { res, data: await res.json().catch(() => ({})) };
         };
         let res;

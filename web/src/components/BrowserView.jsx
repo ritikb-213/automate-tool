@@ -5,6 +5,12 @@ import { api } from '../api.js';
 const SIZES = [['desktop', Monitor], ['tablet', Tablet], ['mobile', Smartphone]];
 const SPECIAL = ['Enter', 'Backspace', 'Tab', 'Delete', 'Escape', 'Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 
+/** An address on the person's own computer, such as http://localhost:5173. */
+const LOCAL = /^\s*(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)/i;
+const fullAddress = (a) => (/^https?:\/\//i.test(a.trim()) ? a.trim() : `http://${a.trim()}`);
+/** Online, the server cannot reach the person's computer, but their own browser can. */
+const onlyHere = (a) => !!a && LOCAL.test(a) && !LOCAL.test(window.location.host);
+
 /** A website shown inside the app. You see pictures of a private browser; your clicks and typing are passed to it. */
 export default function BrowserView({ home, space = 'site', bare = false }) {
   const [info, setInfo] = useState({ open: false, url: '', size: 'desktop', width: 1280, height: 800 });
@@ -28,10 +34,14 @@ export default function BrowserView({ home, space = 'site', bare = false }) {
     };
     return () => source.close();
   }, [space]);
-  useEffect(() => { if (!editing) setAddress(info.url || home || ''); }, [info.url, home, editing]);
+  useEffect(() => { if (!editing) setAddress((info.url && !info.url.startsWith('chrome-error') ? info.url : home) || ''); }, [info.url, home, editing]);
 
   const run = async (path, body) => {
     setError('');
+    if (path === '/browser/open' && onlyHere(body.url)) {
+      window.open(fullAddress(body.url), '_blank', 'noopener');
+      return;
+    }
     setBusy(true);
     try {
       await api(path, { ...body, space });
@@ -92,6 +102,7 @@ export default function BrowserView({ home, space = 'site', bare = false }) {
         </span>
       </form>}
       {error && <div className="notice notice--danger">{error}</div>}
+      {onlyHere(address) && <div className="notice notice--info"><div>This address is on your computer. <a href={fullAddress(address)} target="_blank" rel="noreferrer">Open it in a new tab</a>. Keep your project running. The AI cannot see this page.</div></div>}
       <div ref={screen} className={`browser__screen browser__screen--${info.size}`} tabIndex={0} role="application" aria-label="Website screen" onKeyDown={keyDown} onPaste={(e) => { e.preventDefault(); input({ type: 'text', text: e.clipboardData.getData('text') }); }}>
         {frame ? (
           <img src={`data:image/jpeg;base64,${frame}`} alt="The website" draggable="false" onClick={(e) => { screen.current.focus({ preventScroll: true }); input({ type: 'click', ...point(e) }); }} />
