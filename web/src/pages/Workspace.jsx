@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Globe, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { api, useApi } from '../api.js';
 import SaveToFolder from '../components/SaveToFolder.jsx';
+import { allow } from '../saveToFolder.js';
 import { Action, BUSY, CATEGORY, Card, Notice, Status } from '../components/ui.jsx';
 import BrowserView from '../components/BrowserView.jsx';
 import TicketChat from '../components/TicketChat.jsx';
@@ -127,6 +128,8 @@ export default function Workspace({ id, state, reload: reloadState }) {
   if (!task) return <p className="muted">Loading…</p>;
 
   const act = async (name, body = {}) => {
+    // This click is the moment the browser lets us ask for the folder again, ready for saving the result.
+    if (state?.hosted && ['autofix', 'approve', 'analyze'].includes(name)) await allow(task.projectId);
     await api(`/tasks/${id}/${name}`, body);
     if (name === 'analyze') setPanel('analysis');
     await reload();

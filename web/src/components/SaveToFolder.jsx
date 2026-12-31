@@ -11,6 +11,7 @@ export default function SaveToFolder({ task }) {
   const [chosen, setChosen] = useState('');
   const done = useRef('');
   const [waiting, setWaiting] = useState(false);
+  const [auto, setAuto] = useState(false);
   // The browser never tells a page where a folder is, so VS Code needs the path typed once.
   const [folderPath, setFolderPath] = useState(() => window.localStorage.getItem(`taskfixer-path-${task.projectId}`) || '');
   const editorLink = `vscode://file/${encodeURI(folderPath.trim().replace(/^"|"$/g, '').replace(/\\/g, '/'))}`;
@@ -22,6 +23,7 @@ export default function SaveToFolder({ task }) {
     const result = await saveFiles(folder, files, before, options);
     setChosen(folder.name);
     setWaiting(false);
+    setAuto(true);
     await remember(task.projectId, { folder, saved: result.saved });
     setMessage(result.written.length ? `Saved to ${folder.name}: ${result.written.join(', ')}` : `${folder.name} is already up to date.`);
     setProblem(result.skipped.length ? `Not saved: ${result.skipped.join(', ')}` : '');
@@ -53,7 +55,8 @@ export default function SaveToFolder({ task }) {
   return (
     <Notice tone={problem ? 'warn' : undefined}>
       <div>
-        <Action icon={Save} disabled={BUSY.includes(task.status)} onClick={async () => {
+        {auto && <p><strong>Auto save is on ✓</strong> ({chosen})</p>}
+        {!auto && <Action icon={Save} disabled={BUSY.includes(task.status)} onClick={async () => {
           let kept = await remembered(task.projectId);
           if (!kept || await kept.folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
             try { kept = { folder: await window.showDirectoryPicker({ mode: 'readwrite' }), saved: kept?.saved }; }
@@ -61,10 +64,10 @@ export default function SaveToFolder({ task }) {
           }
           try { await save(kept.folder, kept.saved); }
           catch (err) { await remember(task.projectId, undefined); throw err; }
-        }}>Save changes to my folder</Action>
+        }}>Turn on auto save</Action>}
         {chosen && <Action variant="secondary" disabled={BUSY.includes(task.status)} onClick={changeFolder}>Change folder</Action>}
-        <p className="muted">{message || 'Choose your project folder once and allow editing.'}</p>
-        {waiting && <p><strong>Not saved yet.</strong> Press “Save changes to my folder” and choose “Allow on every visit”.</p>}
+        <p className="muted">{message || (auto ? 'Changes are saved into your folder by themselves.' : 'Choose your project folder once. After that, changes save by themselves.')}</p>
+        {waiting && <p><strong>Not saved yet.</strong> Press “Turn on auto save” once and choose “Allow on every visit”.</p>}
         {problem && <p>{problem}</p>}
         <div className="row">
           <input className="grow" aria-label="Folder path on your computer" value={folderPath} placeholder="Folder path, for example C:\Users\you\Desktop\project"

@@ -65,6 +65,23 @@ export async function saveFiles(folder, files, saved = {}, { createMissing = fal
   return result;
 }
 
+/** Every file in a chosen folder, leaving out the folders that are never copied. */
+export async function filesIn(folder, skip, base = '', found = []) {
+  for await (const [name, handle] of folder.entries()) {
+    const rel = base + name;
+    if (skip.test(rel)) continue;
+    if (handle.kind === 'directory') await filesIn(handle, skip, `${rel}/`, found);
+    else found.push({ f: await handle.getFile(), rel });
+  }
+  return found;
+}
+
+/** Asks again for a folder chosen earlier. Browsers only allow this straight after a click. */
+export async function allow(projectId) {
+  const kept = await remembered(projectId);
+  if (kept && await kept.folder.queryPermission({ mode: 'readwrite' }) !== 'granted') await kept.folder.requestPermission({ mode: 'readwrite' }).catch(() => {});
+}
+
 /** Whether the folder already holds any of the files. */
 export async function holdsAny(folder, files) {
   return (await Promise.all(files.map((f) => read(folder, f.path)))).some((v) => v !== null);

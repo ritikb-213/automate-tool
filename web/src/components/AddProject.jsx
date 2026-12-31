@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { FolderPlus } from 'lucide-react';
 import { api, useApi } from '../api.js';
 import { Action, Field } from './ui.jsx';
+import { filesIn, remember } from '../saveToFolder.js';
 
 /** The folder is chosen in the computer's own folder window; there is no path to type. */
 export default function AddProject({ onAdded }) {
@@ -112,15 +113,34 @@ function UploadFolder({ onAdded }) {
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  // Chrome and Edge give a folder that can be written to later, so changes then save by themselves.
+  const handle = useRef(null);
+  const choose = async () => {
+    handle.current = null;
+    if (typeof window.showDirectoryPicker !== 'function') { input.current?.click(); return; }
+    setError('');
+    let folder;
+    try { folder = await window.showDirectoryPicker({ mode: 'readwrite' }); }
+    catch (err) { if (err.name !== 'AbortError') setError(err.message); return; }
+    handle.current = folder;
+    setPhase('uploading');
+    setProgress('Reading the folder…');
+    try { await upload(folder.name, await filesIn(folder, SKIP)); }
+    catch (err) { setError(err.message); setPhase('idle'); }
+  };
+
   const chosen = async (event) => {
     const all = [...event.target.files];
     event.target.value = '';
     if (!all.length) return;
-    setError('');
     const folderName = (all[0].webkitRelativePath || '').split('/')[0] || 'Project';
-    const files = all.map((f) => ({ f, rel: f.webkitRelativePath.split('/').slice(1).join('/') }))
-      .filter(({ f, rel }) => rel && !SKIP.test(rel) && !SECRETISH.test(rel) && f.size <= 5 * 1024 * 1024);
-    if (!files.length) { setError('No project files were found in that folder.'); return; }
+    await upload(folderName, all.map((f) => ({ f, rel: f.webkitRelativePath.split('/').slice(1).join('/') })));
+  };
+
+  const upload = async (folderName, all) => {
+    setError('');
+    const files = all.filter(({ f, rel }) => rel && !SKIP.test(rel) && !SECRETISH.test(rel) && f.size <= 5 * 1024 * 1024);
+    if (!files.length) { setError('No project files were found in that folder.'); setPhase('idle'); return; }
     setPhase('uploading');
     let id = '';
     try {
@@ -155,8 +175,8 @@ function UploadFolder({ onAdded }) {
       <input ref={input} type="file" webkitdirectory="" directory="" multiple hidden onChange={chosen} />
       {phase === 'idle' && (
         <>
-          <Action icon={FolderPlus} onClick={() => input.current?.click()}>Choose folder from your computer</Action>
-          <p className="muted">Opens your computer’s own file window. Dependencies (node_modules), build folders, .git and password or key files are left out. The name is taken from the folder.</p>
+          <Action icon={FolderPlus} onClick={choose}>Choose folder from your computer</Action>
+          <p className="muted">Opens your computer’s own file window. When Chrome asks to save changes, allow it: fixes are then saved into this folder by themselves. Dependencies (node_modules), build folders, .git and password or key files are left out. The name is taken from the folder.</p>
         </>
       )}
       {phase === 'uploading' && <p>{progress || 'Starting…'}</p>}
@@ -175,6 +195,7 @@ function UploadFolder({ onAdded }) {
                 let site = devUrl.trim();
                 if (site && !/^https?:\/\//i.test(site)) site = `https://${site}`;
                 const project = await api(`/projects/upload/${up.id}/finish`, { name, folderName: up.folderName, devUrl: site, aiConsent: consent });
+                if (handle.current) await remember(project.id, { folder: handle.current, saved: {} });
                 setUp(null); setPhase('idle'); setConsent(false); setDevUrl('');
                 await onAdded?.(project);
               } catch (err) { setError(err.message); setUp(null); setPhase('idle'); } finally { setBusy(false); }
