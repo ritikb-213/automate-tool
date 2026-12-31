@@ -400,6 +400,16 @@ export function createPipeline({ config, store, browser, provider, requireClaude
       if (Object.keys(sources).length === before) break;
     }
 
+    // "Make it look better" is not a bug to reproduce: an answer that changes nothing is asked again, once.
+    const wish = /\b(better|improve\w*|redesign|unique|modern\w*|attractive|not (looking )?good|look(s|ing)? (bad|good))\b/i.test(`${task.title} ${task.description} ${task.analysis.expectedOutcome}`);
+    if (wish && !proposal.changes?.length && !list(proposal.questions).length) {
+      log(task, 'This is a design request: asking for a new design');
+      proposal = parseJson(await provider.complete({
+        system: SYSTEM, images: images.slice(0, 16),
+        prompt: `${PROPOSE}\n\nThis is a design request. The client wants it to look different and better, so you must propose changes that are clearly visible.\n\n${context}\n\nYour analysis: ${JSON.stringify(task.analysis)}\n\n${Object.entries(sources).map(([f, s]) => wrap(`file ${f}`, s)).join('\n\n')}`,
+      }));
+    }
+
     task.questions = list(proposal.questions);
     task.risks = list(proposal.risks);
     task.headline = String(proposal.headline || task.title);
@@ -409,7 +419,7 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     task.currentShots = { at: capturedAt, shots: current.map((s) => ({ ...s, file: rel(task.id, s.file), section: rel(task.id, s.section) })) };
     if (task.finding.verdict === 'not_reproduced') {
       task.status = 'pending';
-      task.questions = [`Claude could not find this problem: ${task.finding.evidence || 'the page looks correct'}. Add detail about where you see it, then analyze again.`];
+      task.questions = [`The AI could not find this problem: ${task.finding.evidence || 'the page looks correct'}. Add detail about where you see it, then analyze again.`];
       log(task, 'Issue not reproduced. No change proposed.');
       return;
     }
@@ -1356,12 +1366,31 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     store.remove('projects', projectId);
   }
 
+  /** Deleting a project only puts it aside: the project, its tickets and every file stay until "Delete forever". */
+  function trashProject(projectId) {
+    const project = mustGet('projects', projectId);
+    const mine = store.list('tasks').filter((t) => t.projectId === projectId);
+    if (mine.some(working)) throw new Error('A ticket of this project is still being worked on. Wait for it to finish.');
+    // Saved aside before the live record goes, so an interrupted delete loses nothing.
+    for (const t of mine) { store.save('deletedTasks', t); store.remove('tasks', t.id); }
+    store.save('deletedProjects', { ...project, deletedAt: new Date().toISOString() });
+    store.remove('projects', projectId);
+  }
+
+  function restoreProject(projectId) {
+    const { deletedAt, ...project } = mustGet('deletedProjects', projectId);
+    store.save('projects', project);
+    for (const t of store.list('deletedTasks').filter((x) => x.projectId === projectId)) { store.save('tasks', t); store.remove('deletedTasks', t.id); }
+    store.remove('deletedProjects', projectId);
+    return project;
+  }
+
   /** Originals left behind by tickets deleted before deleting removed them. */
   function removeLeftovers() {
     if (!fs.existsSync(originalsDir()) || !fs.existsSync(path.join(config.dataDir, 'tasks'))) return;
     for (const name of fs.readdirSync(originalsDir())) {
       const owner = name.match(/^([a-f0-9]{16})-[a-f0-9]{16}$/)?.[1];
-      if (owner && !store.get('tasks', owner)) wipe(path.join(originalsDir(), name));
+      if (owner && !store.get('tasks', owner) && !store.get('deletedTasks', owner)) wipe(path.join(originalsDir(), name));
     }
   }
 
@@ -1432,5 +1461,5 @@ export function createPipeline({ config, store, browser, provider, requireClaude
     }
   }
 
-  return { addProject, createTask, analyze, autofix, followup, fixProblems, installDependency, installAll, autoRepair, autoNext, kickRepair, followupAndVerify, proposeCommand, runTerminal, cancelCommand, diagnoseTask, recordProblems, approve, reject, verify, complete, restore, remove, removeProject, removeLeftovers, runCommand, recover, selfCheck, artifacts, log };
+  return { addProject, createTask, analyze, autofix, followup, fixProblems, installDependency, installAll, autoRepair, autoNext, kickRepair, followupAndVerify, proposeCommand, runTerminal, cancelCommand, diagnoseTask, recordProblems, approve, reject, verify, complete, restore, remove, removeProject, trashProject, restoreProject, removeLeftovers, runCommand, recover, selfCheck, artifacts, log };
 }

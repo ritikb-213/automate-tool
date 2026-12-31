@@ -222,6 +222,10 @@ test('many tickets: parallel, no overwrites, memory, chat, report, waiting line'
   page.once('dialog', (d) => d.accept());
   await page.getByRole('button', { name: 'Remove Project' }).and(page.locator('section.card', { hasText: 'Site 1' }).getByRole('button')).click();
   await page.getByRole('heading', { name: 'Site 1', exact: true }).waitFor({ state: 'detached' });
+  // It waits under "Recently deleted" until it is deleted for good.
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Delete forever' }).click();
+  await page.getByRole('heading', { name: 'Recently deleted' }).waitFor({ state: 'detached' });
   assert.ok(!(await api('/projects')).some((x) => x.id === idsOf[0]));
   assert.ok(!(await api('/tasks')).some((x) => x.projectId === idsOf[0]));
   for (const id of theirs) assert.deepEqual(mentions(id), []);

@@ -302,7 +302,7 @@ export function createApp(config, overrides = {}) {
       return res.status(403).json({ error: 'Request refused' });
     }
     res.set({
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; frame-src 'self' http://localhost:* http://127.0.0.1:*",
       'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()', 'Cross-Origin-Opener-Policy': 'same-origin',
       ...(allowRemote ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
@@ -1060,7 +1060,13 @@ export function createApp(config, overrides = {}) {
   // Removes a project from the tool with all of its tickets. The project folder itself is never touched.
   app.post('/api/projects/:id/delete', handle((req) => {
     approved(req);
-    const project = mustGet('projects', req.params.id);
+    pipeline.trashProject(req.params.id);
+  }));
+  app.get('/api/deleted-projects', handle(() => store.list('deletedProjects').map((p) => ({ id: p.id, name: p.name, deletedAt: p.deletedAt }))));
+  app.post('/api/deleted-projects/:id/restore', handle((req) => { pipeline.restoreProject(req.params.id); }));
+  app.post('/api/deleted-projects/:id/forever', handle((req) => {
+    approved(req);
+    const project = pipeline.restoreProject(req.params.id);
     pipeline.removeProject(project.id);
     // On a server the folder is only TaskFixer's own copy, so it goes too (and leaves the database with it).
     if (hosted && isInside(userProjects(req), path.resolve(project.folder))) fs.rmSync(project.folder, { recursive: true, force: true });

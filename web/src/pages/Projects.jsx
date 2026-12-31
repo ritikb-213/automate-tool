@@ -1,10 +1,27 @@
 import { useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { RotateCcw, Trash2 } from 'lucide-react';
 import { forget } from '../components/deleteTask.js';
 import { api, useApi } from '../api.js';
 import { Action, Card } from '../components/ui.jsx';
 import AddProject from '../components/AddProject.jsx';
 import FileExplorer from '../components/FileExplorer.jsx';
+
+/** Removed projects stay here until the person restores them or deletes them for good. */
+function Deleted({ list, reload }) {
+  if (!list?.length) return null;
+  return (
+    <Card title="Recently deleted">
+      {list.map((p) => (
+        <div key={p.id} className="row">
+          <span className="grow"><strong>{p.name}</strong> <span className="muted">deleted {new Date(p.deletedAt).toLocaleDateString()}</span></span>
+          <Action variant="secondary" icon={RotateCcw} onClick={async () => { await api(`/deleted-projects/${p.id}/restore`, {}); await reload(); }}>Restore</Action>
+          <Action variant="secondary" icon={Trash2} confirm={`Delete “${p.name}” forever? Its tickets and saved files are removed. This cannot be undone.`}
+            onClick={async () => { await api(`/deleted-projects/${p.id}/forever`, { approved: true }); forget(p.id); await reload(); }}>Delete forever</Action>
+        </div>
+      ))}
+    </Card>
+  );
+}
 
 function Project({ project, reload, hosted }) {
   const [url, setUrl] = useState(project.devUrl);
@@ -18,8 +35,8 @@ function Project({ project, reload, hosted }) {
         <button type="button" className="button button--secondary" onClick={() => setFiles((f) => !f)}>{files ? 'Hide files' : 'Show files'}</button>
         <Action
           variant="secondary" icon={Trash2}
-          confirm={`Remove “${project.name}” from TaskFixer?\n\nAll of its tasks are deleted with everything saved for them. This cannot be undone.\n\nThe folder ${project.folder} and its files are not changed.`}
-          onClick={async () => { await api(`/projects/${project.id}/delete`, { approved: true }); forget(project.id); await reload(); }}
+          confirm={`Remove “${project.name}” from TaskFixer?\n\nIt moves to “Recently deleted” with its tickets and files, and you can restore it.`}
+          onClick={async () => { await api(`/projects/${project.id}/delete`, { approved: true }); await reload(); }}
         >Remove Project</Action>
       </span>
     )}>
@@ -34,13 +51,16 @@ function Project({ project, reload, hosted }) {
 }
 
 export default function Projects() {
-  const { data, reload } = useApi('/projects');
+  const { data, reload: reloadProjects } = useApi('/projects');
+  const { data: deleted, reload: reloadDeleted } = useApi('/deleted-projects');
+  const reload = async () => { await reloadProjects(); await reloadDeleted(); };
   const { data: state } = useApi('/state');
   return (
     <>
       <h1 className="page-title">Projects</h1>
       <Card title="Add a project"><AddProject onAdded={reload} /></Card>
       {data?.map((p) => <Project key={`${p.id}-${p.devUrl}`} project={p} reload={reload} hosted={!!state?.hosted} />)}
+      <Deleted list={deleted} reload={reload} />
     </>
   );
 }

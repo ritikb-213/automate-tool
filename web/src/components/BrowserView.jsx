@@ -34,13 +34,22 @@ export default function BrowserView({ home, space = 'site', bare = false }) {
     };
     return () => source.close();
   }, [space]);
-  useEffect(() => { if (!editing) setAddress((info.url && !info.url.startsWith('chrome-error') ? info.url : home) || ''); }, [info.url, home, editing]);
+  // The local address the person opened; the server's browser knows nothing about it.
+  const [pinned, setPinned] = useState('');
+  useEffect(() => { if (!editing) setAddress(pinned || (info.url && !info.url.startsWith('chrome-error') ? info.url : home) || ''); }, [pinned, info.url, home, editing]);
 
+  // A local project is shown straight from this computer, in a frame of its own.
+  const [localSize, setLocalSize] = useState('desktop');
+  const [reloads, setReloads] = useState(0);
+  const local = !bare && onlyHere(address) && !editing;
   const run = async (path, body) => {
     setError('');
-    if (path === '/browser/open' && onlyHere(body.url)) {
-      window.open(fullAddress(body.url), '_blank', 'noopener');
-      return;
+    if (local && path === '/browser/size') { setLocalSize(body.size); return; }
+    if (local && path === '/browser/navigate') { setReloads((n) => n + 1); return; }
+    if (path === '/browser/open') {
+      const here = onlyHere(body.url);
+      setPinned(here ? body.url : '');
+      if (here) { setReloads((n) => n + 1); return; }
     }
     setBusy(true);
     try {
@@ -102,8 +111,9 @@ export default function BrowserView({ home, space = 'site', bare = false }) {
         </span>
       </form>}
       {error && <div className="notice notice--danger">{error}</div>}
-      {onlyHere(address) && <div className="notice notice--info"><div>This address is on your computer. <a href={fullAddress(address)} target="_blank" rel="noreferrer">Open it in a new tab</a>. Keep your project running. The AI cannot see this page.</div></div>}
-      <div ref={screen} className={`browser__screen browser__screen--${info.size}`} tabIndex={0} role="application" aria-label="Website screen" onKeyDown={keyDown} onPaste={(e) => { e.preventDefault(); input({ type: 'text', text: e.clipboardData.getData('text') }); }}>
+      {onlyHere(address) && <div className="notice notice--info"><div>Shown from your computer. Keep your project running, and choose Allow if Chrome asks. Empty? <a href={fullAddress(address)} target="_blank" rel="noreferrer">Open it in a new tab</a>. The AI cannot see this page.</div></div>}
+      {local && <iframe key={reloads} className={`browser__local browser__local--${localSize}`} title="Your local website" src={fullAddress(address)} allow="local-network-access; local-network; loopback-network" />}
+      <div hidden={local} ref={screen} className={`browser__screen browser__screen--${info.size}`} tabIndex={0} role="application" aria-label="Website screen" onKeyDown={keyDown} onPaste={(e) => { e.preventDefault(); input({ type: 'text', text: e.clipboardData.getData('text') }); }}>
         {frame ? (
           <img src={`data:image/jpeg;base64,${frame}`} alt="The website" draggable="false" onClick={(e) => { screen.current.focus({ preventScroll: true }); input({ type: 'click', ...point(e) }); }} />
         ) : (

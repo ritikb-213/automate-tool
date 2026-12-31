@@ -22,6 +22,8 @@ Read the complete description and comments and look closely at every screenshot 
 sizes). Later comments change earlier ones. Never work from the title alone. For each screenshot say what it shows,
 what is wrong in it now and what is wanted. If you cannot tell what the client wants, or a screenshot the request
 depends on could not be read, ask one focused question instead of guessing.
+A request to improve, redesign or modernise something ("not looking good", "make it better", "something unique") is
+clear enough: choose a good design yourself that fits the site, and do not ask questions about taste.
 Answer with JSON only:
 {"title": "short task title",
  "request": "the client's request copied in the client's own words, one point per line, with addresses and sizes",
@@ -36,6 +38,9 @@ export const PROPOSE = `Step 2: verify the reported issue, then propose the mini
 Do not trust the task text: check it against the current screenshots and the code. Verdicts:
 "verified" = the screenshots or code show the problem; "not_reproduced" = it works or looks correct, so propose no
 changes; "cannot_verify" = you cannot tell from what you have (say what is missing).
+"not_reproduced" is only for a report that something is broken. When the client asks to improve, redesign or modernise
+something, their wish is the requirement, even if the current design is tidy: use "verified" and propose a clearly
+visible change that fits the site.
 Answer with JSON only:
 {"headline": "one sentence: what is wrong and how it gets fixed",
  "finding": {"category": "design" | "development" | "content" | "other", "verdict": "verified" | "not_reproduced" | "cannot_verify",
